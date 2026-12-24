@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "dias",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Turn trip notes into a map on Dias, the free map maker for travelers and road trippers. Finds places and adds them with the dias command line.",
   "author": {
     "name": "Dias",

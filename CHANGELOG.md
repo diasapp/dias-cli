@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- The macOS binaries are signed with a Developer ID certificate and notarized by Apple. An
+  archive downloaded in a browser now runs without a warning, and macOS no longer asks for
+  keychain access again after an upgrade.
+
+No change to any command or its output.
+
 ## 0.2.0
 
 New ways to install:
