@@ -1,0 +1,46 @@
+import type { GlobalFlags, Output, OutputMode, Runtime } from "../core/types.ts";
+import { colorDepth, createStyle } from "./style.ts";
+
+const AGENT_VARIABLES = ["CLAUDECODE", "CODEX_SANDBOX", "CURSOR_AGENT", "GEMINI_CLI", "AI_AGENT"] as const;
+
+// Every shape a Dias credential takes: opaque tokens and codes, JWTs, and
+// whatever follows "Bearer" (an invalid header value is quoted in fetch errors).
+const SECRETS = /dias_(?:pat|rt|ac)_[\w-]+|\beyJ[\w-]+\.[\w-]+\.[\w-]*|(?<=\bBearer\s+)[^\s"']+/gi;
+
+export function detectAgent(env: Runtime["env"]): boolean {
+  return AGENT_VARIABLES.some((name) => Boolean(env[name]));
+}
+
+export function outputMode(rt: Runtime, globals: GlobalFlags): OutputMode {
+  if (globals.format) return globals.format;
+  if (globals.json || !rt.stdout.isTTY || detectAgent(rt.env)) return "json";
+  return "text";
+}
+
+/** `text` ending in exactly one newline. */
+function asLine(text: string): string {
+  return `${text.replace(/[\r\n]+$/, "")}\n`;
+}
+
+export function createOutput(rt: Runtime, globals: GlobalFlags): Output {
+  const mode = outputMode(rt, globals);
+  const text = mode === "text";
+  const errStyle = createStyle(colorDepth(rt, rt.stderr, globals.noColor));
+  const write = (line: string) => void rt.stderr.write(asLine(line));
+
+  return {
+    mode,
+    style: createStyle(text ? colorDepth(rt, rt.stdout, globals.noColor) : 0),
+    interactive:
+      text && Boolean(rt.stdin.isTTY) && Boolean(rt.stdout.isTTY) && !globals.noInput && !detectAgent(rt.env),
+    progress(line) {
+      if (text && !globals.quiet) write(errStyle.dim(line.replace(/[\r\n]+$/, "")));
+    },
+    warn: write,
+    notice: write,
+    debug(line) {
+      // Callers never pass a token; the mask covers stacks and messages written by libraries.
+      if (globals.debug) write(`debug: ${line.replace(SECRETS, "[hidden]")}`);
+    },
+  };
+}

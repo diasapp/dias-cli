@@ -1,10 +1,27 @@
+// The prompts a command may open on a terminal. Each takes the terminal for as
+// long as it is up and hands it back as it found it.
 import type { Prompter, Runtime, Style } from "../core/types.ts";
+import { Screen } from "./screen.ts";
+import { terminalFor, type Terminal } from "./term.ts";
+import { confirmLine, pickList, readLine } from "./widgets.ts";
 
-/** Prompts on the terminal. Call its methods only when `Output.interactive` is true. */
-export function createPrompter(_rt: Runtime, _style: Style): Prompter {
+export function createPrompter(rt: Runtime, style: Style): Prompter {
+  const open = async <T>(ask: (term: Terminal, screen: Screen) => Promise<T>): Promise<T> => {
+    const term = terminalFor(rt);
+    const screen = new Screen(term);
+    term.acquire();
+    try {
+      return await ask(term, screen);
+    } finally {
+      screen.clear();
+      term.release();
+    }
+  };
+
   return {
-    confirm: async () => false,
-    pick: async () => null,
-    input: async () => null,
+    confirm: (question) => open((term, screen) => confirmLine(term, screen, style, question)),
+    pick: (title, options) => open((term, screen) => pickList(term, screen, { title, options, style })),
+    // A token is a secret: it is never shown, on the line or in the scrollback.
+    input: (label) => open((term, screen) => readLine(term, screen, style, label, { mask: /token/i.test(label) })),
   };
 }
