@@ -15,16 +15,6 @@ npm i -g @bialowas/dias-cli
 
 It needs Node 22.18 or newer. To try it without installing: `npx @bialowas/dias-cli`.
 
-0.1.0 is not on npm yet. Until it is, build it from this repo:
-
-```sh
-git clone https://github.com/julianbialowas/dias-cli.git
-cd dias-cli
-npm install
-npm run build
-npm link
-```
-
 ## Start in a minute
 
 Run `dias`. It opens the home screen:
