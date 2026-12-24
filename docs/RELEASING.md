@@ -70,26 +70,31 @@ With the five secrets below, it signs them with a Developer ID certificate and A
 
 ### Set it up once
 
-1. **Create the certificate.** Only the Account Holder of the Apple Developer team can do this.
-   1. In Keychain Access, choose Certificate Assistant, then Request a Certificate From a Certificate Authority. Save the request to disk.
-   2. In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/certificates/list), add a certificate. Choose Developer ID, then **Developer ID Application**. If it asks for an intermediate, choose G2 Sub-CA. Upload the request.
-   3. Download the `.cer` file and open it. It is added to your login keychain.
+Only the Account Holder of the Apple Developer team can create this certificate. "Apple Distribution" and "Apple Development" certificates do not work here. Apple allows five Developer ID Application certificates.
 
-   "Apple Distribution" and "Apple Development" certificates do not work here. Apple allows five Developer ID Application certificates.
-
-2. **Export it.** In Keychain Access, under My Certificates, select "Developer ID Application: …" with the private key below it. Choose File, then Export Items. Save it as a `.p12` file with a strong password. Keep both somewhere safe: Apple has no copy of the private key.
-
-3. **Find the issuer ID.** In [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api), open Users and Access, then Integrations, then Team Keys. The issuer ID is above the list of keys. The key ID is in the list. Use a team key. An individual key has no issuer ID.
-
-4. **Store the secrets:**
+1. **Make the request:**
 
    ```bash
-   scripts/set-release-secrets.sh <certificate.p12> <AuthKey.p8>
+   scripts/developer-id.sh request
    ```
 
-   It asks for the password, the key ID and the issuer ID. It checks the certificate, and checks the key with Apple, before it stores anything.
+   It makes a private key in `~/.secrets/dias` and puts `DiasDeveloperID.certSigningRequest` on your Desktop.
 
-5. **Try it** with a dry run. The log of the signing step ends with `Accepted` and a notarization check for both binaries.
+2. **Get the certificate.** In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/certificates/add), choose **Developer ID Application**, then G2 Sub-CA, and upload the request. Download `developerID_application.cer`.
+
+3. **Store the secrets.** Give it the certificate and a team key from [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api) (Users and Access, Integrations, Team Keys). The issuer ID is above the list of keys there. An individual key has no issuer ID.
+
+   ```bash
+   APPLE_API_ISSUER_ID=01234567-89ab-cdef-0123-456789abcdef scripts/developer-id.sh store ~/Downloads/developerID_application.cer path/to/AuthKey.p8
+   ```
+
+   It packs the certificate and the key into a `.p12` with a generated password, checks the certificate, checks the key with Apple, and only then stores the five secrets. Without `APPLE_API_ISSUER_ID` it asks for the issuer ID.
+
+4. **Try it** with a dry run. The log of the signing step ends with `Accepted` and a notarization check for both binaries.
+
+The key, the `.p12` and its password stay in `~/.secrets/dias`. Keep them: Apple has no copy of the private key.
+
+A certificate made in Keychain Access works too. Export it with its private key as a `.p12` and run `scripts/set-release-secrets.sh <certificate.p12> <AuthKey.p8>`, which asks for the password.
 
 | Secret | Value |
 |---|---|
