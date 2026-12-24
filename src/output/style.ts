@@ -145,7 +145,8 @@ export function createStyle(depth: ColorDepth): Style {
     accent,
     bold,
     dim,
-    ok: (text) => `${accent(STAR)} ${text}`,
+    // Orange is kept for what is selected or in focus, so the star is plain.
+    ok: (text) => `${STAR} ${text}`,
     clean: cleanText,
     width: displayWidth,
     truncate: truncateText,

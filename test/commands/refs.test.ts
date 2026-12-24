@@ -274,10 +274,11 @@ describe("mapLine", () => {
     assert.deepEqual(mapLine(plain, map).slice(4), ["12 places · 3 spots · 2 routes", "editor"]);
   });
 
-  it("cleans the title and dims all but it", () => {
+  it("cleans the title, and dims all but it and the star, which is not orange", () => {
     const row = mapLine(createStyle(24), fakeMap({ title: "Ja\u001b[31mpan\nTrip" }), ID);
-    assert.equal(row[1], "Japan Trip");
-    for (const cell of [row[0], ...row.slice(2)]) assert.notEqual(cell, stripAnsi(cell ?? ""));
+    assert.deepEqual(row.slice(0, 2), ["✦", "Japan Trip"]);
+    for (const cell of row.slice(2)) assert.notEqual(cell, stripAnsi(cell));
+    assert.doesNotMatch(row.join(""), /38;2;/);
   });
 
   it("slugOf takes the part after the slash", () => assert.equal(slugOf(fakeMap()), "japan-trip"));

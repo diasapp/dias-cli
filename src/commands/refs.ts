@@ -115,7 +115,7 @@ export function mapLine(style: Style, map: ApiMap, focusedId?: string | null): s
     routes > 0 ? plural(routes, "route") : "",
   ]);
   return [
-    map.id === focusedId ? style.accent(STAR) : " ",
+    map.id === focusedId ? STAR : " ",
     style.clean(map.title),
     style.dim(style.clean(map.ref)),
     style.dim(style.clean(map.visibility)),

@@ -5,7 +5,9 @@
 The first release. It is an early one: commands and output can still change.
 
 - **Home screen.** `dias` on its own opens a prompt: type a place, pick the match, and it is on
-  your map. Every command also works there with a slash, such as `/map list`.
+  your map. Every command also works there with a slash, such as `/map list`; type `/` and
+  pick one with the arrow keys. After a mistyped command the box offers the right one in
+  grey, and the right arrow fills it in.
 - **Sign-in.** `dias login` through the browser, `--no-browser` with a code to paste, or a
   personal access token (`--with-token`, `DIAS_TOKEN`). `dias logout` revokes the sign-in.
   `dias whoami` and `dias status` show the account.

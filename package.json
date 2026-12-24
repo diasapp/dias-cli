@@ -2,6 +2,16 @@
   "name": "@bialowas/dias-cli",
   "version": "0.1.0",
   "description": "Search places and add them to your Dias maps from the terminal.",
+  "keywords": [
+    "dias",
+    "maps",
+    "travel",
+    "places",
+    "cli",
+    "terminal",
+    "ai-agents"
+  ],
+  "author": "Dias (https://dias.travel)",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -10,7 +20,8 @@
   "files": [
     "dist",
     "skills",
-    ".claude-plugin"
+    ".claude-plugin",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=22.18.0"
@@ -20,6 +31,9 @@
     "url": "git+https://github.com/julianbialowas/dias-cli.git"
   },
   "homepage": "https://dias.travel",
+  "bugs": {
+    "url": "https://github.com/julianbialowas/dias-cli/issues"
+  },
   "publishConfig": {
     "access": "public"
   },

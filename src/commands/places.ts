@@ -167,7 +167,7 @@ function resolveLines(ctx: CommandContext, results: ApiResolved[]): string[] {
   const matched = candidateLines(
     ctx,
     results.flatMap((result) => (result.status === "matched" && result.best ? [result.best] : [])),
-    `${style.accent("✦")} `,
+    "✦ ",
   );
   let next = 0;
   return results.flatMap((result) => {

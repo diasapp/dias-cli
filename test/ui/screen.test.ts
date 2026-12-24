@@ -1,32 +1,52 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createStyle } from "../../src/output/style.ts";
-import { rowsOf, Screen } from "../../src/ui/screen.ts";
-import { fakeTerminal, Vt } from "./fake-terminal.ts";
+import { rowsOf, Screen, withCursor } from "../../src/ui/screen.ts";
+import { fakeTerminal, lastFrame, Vt } from "./fake-terminal.ts";
 
 /** A Screen drawing on a Vt. */
-function setup(columns = 20, rows = 24) {
+function setup(columns = 20, rows = 24, margin = 0) {
   const term = fakeTerminal(columns, rows);
   const vt = new Vt(columns, rows);
-  term.write = (text) => vt.write(text);
-  return { term, vt, screen: new Screen(term) };
+  const { write } = term;
+  term.write = (text) => {
+    write(text);
+    vt.write(text);
+  };
+  return { term, vt, screen: new Screen(term, { margin }) };
 }
+
+/** How many rows the last write moved up before it drew. */
+// eslint-disable-next-line no-control-regex
+const movedUp = (writes: string[]) => Number(/\u001b\[(\d+)A/.exec(writes.at(-1) ?? "")?.[1] ?? 0);
 
 describe("Screen", () => {
   it("draws the first frame where the cursor was", () => {
     const { vt, screen } = setup();
     vt.write("$ dias\r\n");
-    screen.render({ lines: ["one", "two"], cursor: { row: 1, col: 2 } });
+    screen.render({ lines: ["one", "two"] });
     assert.deepEqual(vt.rows(), ["$ dias", "one", "two"]);
-    assert.deepEqual([vt.row, vt.col, vt.cursorShown], [2, 2, true]);
   });
 
-  it("hides the cursor when the frame has none", () => {
-    const { vt, screen } = setup();
+  it("keeps the terminal's cursor hidden, on the empty line under what it drew", () => {
+    const { term, vt, screen } = setup();
+    const cursor = () => [vt.row, vt.col, vt.cursorShown];
+    screen.render({ lines: ["one", "two"] });
+    assert.deepEqual(cursor(), [2, 0, false]);
+    assert.ok(term.written().includes("one\r\ntwo\r\n"), "every line is followed by a line break");
     screen.render({ lines: ["one"] });
-    assert.equal(vt.cursorShown, false);
+    assert.deepEqual(cursor(), [1, 0, false]);
     screen.clear();
-    assert.equal(vt.cursorShown, true);
+    assert.deepEqual(cursor(), [0, 0, false], "clear does not show it");
+    screen.commit(["done"]);
+    assert.deepEqual(cursor(), [1, 0, false]);
+  });
+
+  it("commit hides the cursor before anything has been drawn", () => {
+    const { term, vt, screen } = setup();
+    screen.commit(["one", "two"]);
+    assert.equal(term.written(), "\u001b[?25lone\r\ntwo\r\n");
+    assert.equal(vt.cursorShown, false);
   });
 
   it("leaves nothing behind when the next frame is shorter", () => {
@@ -38,25 +58,25 @@ describe("Screen", () => {
     assert.deepEqual(vt.rows(), ["1", "2", "3"]);
   });
 
-  it("repaints from the frame's first line after the cursor was parked on an upper one", () => {
+  it("repaints from the frame's first line, over and over", () => {
     const { vt, screen } = setup();
     vt.write("before\r\n");
     for (const text of ["k", "ky", "kyo"])
-      screen.render({ lines: ["head", "----", `> ${text}`, "----", "hint"], cursor: { row: 2, col: 2 + text.length } });
+      screen.render({ lines: ["head", "----", `> ${text}`, "----", "hint"] });
     assert.deepEqual(vt.rows(), ["before", "head", "----", "> kyo", "----", "hint"]);
-    assert.deepEqual([vt.row, vt.col], [3, 5]);
-    screen.render({ lines: ["head", "> done"], cursor: { row: 0, col: 0 } });
+    assert.deepEqual([vt.row, vt.col], [6, 0]);
+    screen.render({ lines: ["head", "> done"] });
     screen.render({ lines: ["head", "> done"] });
     assert.deepEqual(vt.rows(), ["before", "head", "> done"]);
   });
 
   it("commit leaves its lines above the next frame", () => {
     const { vt, screen } = setup();
-    screen.render({ lines: ["rule", "> kyoto", "rule"], cursor: { row: 1, col: 7 } });
+    screen.render({ lines: ["rule", "> kyoto", "rule"] });
     screen.commit(["> kyoto", "Kyoto added"]);
     assert.deepEqual(vt.rows(), ["> kyoto", "Kyoto added"]);
-    screen.render({ lines: ["rule", "> ", "rule"], cursor: { row: 1, col: 2 } });
-    screen.render({ lines: ["rule", "> n", "rule"], cursor: { row: 1, col: 3 } });
+    screen.render({ lines: ["rule", "> ", "rule"] });
+    screen.render({ lines: ["rule", "> n", "rule"] });
     assert.deepEqual(vt.rows(), ["> kyoto", "Kyoto added", "rule", "> n", "rule"]);
   });
 
@@ -72,7 +92,7 @@ describe("Screen", () => {
   it("clear puts the cursor where the frame began, and a second clear writes nothing", () => {
     const { term, vt, screen } = setup();
     vt.write("before\r\n");
-    screen.render({ lines: ["one", "two", "three"], cursor: { row: 1, col: 1 } });
+    screen.render({ lines: ["one", "two", "three"] });
     screen.clear();
     assert.deepEqual(vt.rows(), ["before"]);
     assert.deepEqual([vt.row, vt.col], [1, 0]);
@@ -88,21 +108,11 @@ describe("Screen", () => {
     assert.equal(vt.wrapped, false);
   });
 
-  it("clamps the cursor to the frame and the terminal's width", () => {
-    const { vt, screen } = setup(10);
-    screen.render({ lines: ["one", "two"], cursor: { row: 0, col: 50 } });
-    assert.deepEqual([vt.row, vt.col], [0, 9]);
-    screen.render({ lines: ["one", "two"], cursor: { row: 9, col: -3 } });
-    assert.deepEqual([vt.row, vt.col], [1, 0]);
-    screen.render({ lines: ["one", "two"] });
-    assert.deepEqual(vt.rows(), ["one", "two"]);
-  });
-
   it("repaints cleanly after the terminal got narrower and wrapped the frame", () => {
     const { term, vt, screen } = setup(40);
     const draw = () => {
       const rule = "─".repeat(term.columns());
-      screen.render({ lines: ["head", rule, "> kyoto", rule, "hint"], cursor: { row: 2, col: 7 } });
+      screen.render({ lines: ["head", rule, "> kyoto", rule, "hint"] });
     };
     vt.write("before\r\n");
     draw();
@@ -114,6 +124,123 @@ describe("Screen", () => {
     term.size.columns = 40;
     draw();
     assert.deepEqual(vt.rows(), ["before", "head", "─".repeat(40), "> kyoto", "─".repeat(40), "hint"]);
+  });
+
+  // A resized terminal rewraps its lines, so the way back to the top is counted at the width of now.
+  for (const margin of [0, 2])
+    it(`moves up over the rows the drawn lines take at the new width, with a margin of ${margin}`, () => {
+      const { term, vt, screen } = setup(40, 24, margin);
+      const before = ["head", "x".repeat(30), "", "y".repeat(18), "end"];
+      vt.write("before\r\n");
+      screen.render({ lines: before });
+      screen.render({ lines: before });
+      assert.equal(movedUp(term.writes), 5, "one row a line while they fit");
+
+      vt.reflow(20);
+      term.size.columns = 20;
+      screen.render({ lines: ["short", "2"] });
+      assert.equal(movedUp(term.writes), 6, "the long line takes two rows");
+      const left = " ".repeat(margin);
+      assert.deepEqual(vt.rows(), ["before", `${left}short`, `${left}2`]);
+      assert.deepEqual([vt.row, vt.col], [3, 0]);
+    });
+});
+
+describe("Screen: the margin", () => {
+  it("columns() is what is left between the margins, and never under 10", () => {
+    for (const [columns, margin, inner] of [
+      [80, 0, 80],
+      [80, 2, 76],
+      [20, 2, 16],
+      [12, 2, 10],
+    ] as const)
+      assert.equal(setup(columns, 24, margin).screen.columns(), inner, `${columns} with ${margin}`);
+  });
+
+  it("is on the left of every line that is not empty: drawn, committed and rewritten", () => {
+    const { term, vt, screen } = setup(20, 24, 2);
+    screen.mark();
+    screen.commit(["head", "", "one\ntwo"]);
+    screen.render({ lines: ["> kyoto", "", "hint"] });
+    assert.deepEqual(vt.rows(), ["  head", "", "  one", "  two", "  > kyoto", "", "  hint"]);
+    assert.deepEqual(lastFrame(term.written()), ["  > kyoto", "", "  hint"], "an empty line has no spaces");
+    screen.rewrite((lines) => ["HEAD", "", ...lines.slice(3)]);
+    assert.deepEqual(vt.rows(), ["  HEAD", "", "  two"]);
+    assert.deepEqual(lastFrame(term.written()), ["  HEAD", "", "  two"]);
+  });
+
+  it("is not in the lines a rewrite is given, so it is never added twice", () => {
+    const { vt, screen } = setup(20, 24, 2);
+    screen.mark();
+    screen.commit(["head", "", "> kyoto"]);
+    const seen: string[][] = [];
+    for (let i = 0; i < 2; i += 1)
+      screen.rewrite((lines) => {
+        seen.push([...lines]);
+        return lines;
+      });
+    assert.deepEqual(seen, [
+      ["head", "", "> kyoto"],
+      ["head", "", "> kyoto"],
+    ]);
+    assert.deepEqual(vt.rows(), ["  head", "", "  > kyoto"]);
+  });
+
+  it("is kept on the right too: a long line is cut before it", () => {
+    const { vt, screen } = setup(20, 24, 2);
+    screen.render({ lines: ["0123456789abcdef", "0123456789abcdefg"] });
+    assert.deepEqual(vt.rows(), ["  0123456789abcdef", "  0123456789abcde…"]);
+  });
+
+  it("counts towards the rows of a committed line", () => {
+    // 19 columns fit a row of 20, and not behind a margin of 2.
+    const { vt, screen } = setup(20, 24, 2);
+    vt.write("before\r\n");
+    screen.mark();
+    screen.commit(["x".repeat(19)]);
+    screen.rewrite(() => ["done"]);
+    assert.deepEqual(vt.rows(), ["before", "  done"]);
+  });
+});
+
+describe("withCursor", () => {
+  const on = (text: string) => `\u001b[7m${text}\u001b[27m`;
+  const tint = (part: string) => `<${part}>`;
+
+  it("inverts the character at its column", () => {
+    assert.equal(withCursor("kyoto", 0), `${on("k")}yoto`);
+    assert.equal(withCursor("kyoto", 2), `ky${on("o")}to`);
+    assert.equal(withCursor("kyoto", 4), `kyot${on("o")}`);
+  });
+
+  it("is a space after the text when there is no character there", () => {
+    assert.equal(withCursor("kyoto", 5), `kyoto${on(" ")}`);
+    assert.equal(withCursor("kyoto", 50), `kyoto${on(" ")}`);
+    assert.equal(withCursor("", 0), on(" "));
+  });
+
+  it("covers a wide or a combined character whole", () => {
+    assert.equal(withCursor("京都 trip", 0), `${on("京")}都 trip`);
+    assert.equal(withCursor("京都 trip", 2), `京${on("都")} trip`);
+    assert.equal(withCursor("京都 trip", 4), `京都${on(" ")}trip`);
+    assert.equal(withCursor("cafe\u0301s", 3), `caf${on("e\u0301")}s`);
+  });
+
+  it("tints the rest, and not the cursor", () => {
+    assert.equal(withCursor("kyoto", 2, tint), `<ky>${on("o")}<to>`);
+    assert.equal(withCursor("kyoto", 5, tint), `<kyoto>${on(" ")}`);
+    const { dim } = createStyle(24);
+    assert.equal(withCursor("Search", 0, dim), `${on("S")}${dim("earch")}`);
+  });
+
+  it("is where the text says on screen", () => {
+    const { vt, screen } = setup();
+    screen.render({ lines: ["----", `> ${withCursor("京都", 2)}`] });
+    assert.deepEqual(vt.drawnCursor(), { row: 1, col: 4, on: "都" });
+    screen.render({ lines: ["----", `> ${withCursor("京都", 4)}`] });
+    assert.deepEqual(vt.drawnCursor(), { row: 1, col: 6, on: " " });
+    screen.clear();
+    assert.equal(vt.drawnCursor(), null);
   });
 });
 
@@ -196,7 +323,7 @@ describe("Screen: what was committed can be rewritten", () => {
     screen.commit(["head", ""]);
     screen.commit(["link", "Code: ..."]);
     screen.commit(["warning"]);
-    screen.render({ lines: ["rule", "> kyoto", "rule", "hint"], cursor: { row: 1, col: 7 } });
+    screen.render({ lines: ["rule", "> kyoto", "rule", "hint"] });
     const seen: string[][] = [];
     assert.equal(
       screen.rewrite((lines) => {
@@ -207,7 +334,7 @@ describe("Screen: what was committed can be rewritten", () => {
     );
     assert.deepEqual(seen, [["head", "", "link", "Code: ...", "warning"]]);
     assert.deepEqual(vt.rows(), ["$ ls", "$ dias", "HEAD", "more", "", "warning"]);
-    assert.deepEqual([vt.row, vt.col, vt.cursorShown], [6, 0, true]);
+    assert.deepEqual([vt.row, vt.col, vt.cursorShown], [6, 0, false]);
     assert.equal(screen.marked, 4);
     screen.commit(["next"]);
     assert.equal(
@@ -244,14 +371,14 @@ describe("Screen: what was committed can be rewritten", () => {
     const frame = (count: number) => ({ lines: Array.from({ length: count }, (_, i) => `row ${i}`) });
     screen.mark();
     screen.commit(["a", "b", "c"]);
-    screen.render(frame(5));
-    assert.equal(screen.marked, 3, "it fits exactly");
+    screen.render(frame(4));
+    assert.equal(screen.marked, 3, "with the cursor's line it fits exactly");
     assert.equal(
       screen.rewrite(() => ["A", "b", "c"]),
       true,
     );
     assert.deepEqual(vt.rows(), ["A", "b", "c"]);
-    screen.render(frame(6));
+    screen.render(frame(5));
     screen.clear();
     assert.equal(screen.marked, null);
     assert.equal(

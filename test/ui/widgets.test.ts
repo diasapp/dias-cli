@@ -4,9 +4,10 @@ import type { PickOption } from "../../src/core/types.ts";
 import { createStyle, displayWidth, stripAnsi } from "../../src/output/style.ts";
 import { Screen } from "../../src/ui/screen.ts";
 import { confirmLine, Interrupted, pickList, readLine, withStatus, type PickConfig } from "../../src/ui/widgets.ts";
-import { fakeTerminal, lastFrame, type FakeTerminal } from "./fake-terminal.ts";
+import { fakeTerminal, lastFrame, Vt, type FakeTerminal } from "./fake-terminal.ts";
 
 const style = createStyle(0);
+const color = createStyle(24);
 const CITIES: PickOption[] = [
   { label: "Kyoto", detail: "Japan" },
   { label: "Nara", detail: "Japan" },
@@ -32,11 +33,12 @@ describe("pickList", () => {
     assert.deepEqual(
       frame().map((line) => line.trimEnd()),
       [
-        "Add to Japan Trip",
-        "› Kyoto  Japan",
-        "  Nara   Japan",
+        "  Add to Japan Trip",
+        "› Kyoto   Japan",
+        "  Nara    Japan",
         "  Osaka",
-        "↑↓ to move · Enter to choose · Esc to cancel",
+        "",
+        "  ↑↓ to move · Enter to choose · Esc to cancel",
       ],
     );
     term.press("escape");
@@ -47,11 +49,11 @@ describe("pickList", () => {
     term.press("up");
     assert.equal(selected(), "Osaka");
     term.press("down");
-    assert.equal(selected(), "Kyoto  Japan");
+    assert.equal(selected(), "Kyoto   Japan");
     term.press("tab");
     term.press("tab");
     term.press("shift-tab");
-    assert.equal(selected(), "Nara   Japan");
+    assert.equal(selected(), "Nara    Japan");
     term.press("enter");
     assert.equal(await result, 1);
     assertDetached(term);
@@ -62,11 +64,11 @@ describe("pickList", () => {
     term.press("end");
     assert.equal(selected(), "Osaka");
     term.press("home");
-    assert.equal(selected(), "Kyoto  Japan");
+    assert.equal(selected(), "Kyoto   Japan");
     term.press("char", "2");
-    assert.equal(selected(), "Nara   Japan");
+    assert.equal(selected(), "Nara    Japan");
     for (const other of ["0", "4", "x", " ", "12"]) term.press("char", other);
-    assert.equal(selected(), "Nara   Japan");
+    assert.equal(selected(), "Nara    Japan");
     term.press("char", "3");
     term.press("enter");
     assert.equal(await result, 2);
@@ -74,7 +76,7 @@ describe("pickList", () => {
 
   it("opens on `initial`, clamped to the list", async () => {
     const first = pick(CITIES, { initial: 1 });
-    assert.equal(first.selected(), "Nara   Japan");
+    assert.equal(first.selected(), "Nara    Japan");
     first.term.press("escape");
     const last = pick(CITIES, { initial: 99 });
     last.term.press("enter");
@@ -100,28 +102,60 @@ describe("pickList", () => {
     const { term, frame, selected } = pick(many(20), {}, fakeTerminal(80, 12));
     assert.deepEqual(
       frame()
-        .slice(0, 8)
+        .slice(0, 9)
         .map((line) => line.trimEnd()),
-      ["Add to Japan Trip", "› Place 1", ...[2, 3, 4, 5, 6].map((n) => `  Place ${n}`), "  ↓ 14 more"],
+      ["  Add to Japan Trip", "› Place 1", ...[2, 3, 4, 5, 6, 7].map((n) => `  Place ${n}`), "  ↓ 13 more"],
     );
     for (let i = 0; i < 9; i += 1) term.press("down");
     assert.equal(selected(), "Place 10");
-    assert.ok(frame().includes("  ↑ 4 more"));
+    assert.ok(frame().includes("  ↑ 3 more"));
     assert.ok(frame().includes("  ↓ 10 more"));
     term.press("end");
     assert.equal(selected(), "Place 20");
-    assert.ok(frame().includes("  ↑ 14 more"));
+    assert.ok(frame().includes("  ↑ 13 more"));
     assert.ok(!frame().some((line) => line.includes("↓") && line.includes("more")));
     term.press("down");
     assert.equal(selected(), "Place 1");
     term.press("escape");
   });
 
-  it("never draws more lines than the window has", () => {
-    for (const rows of [8, 10, 12, 24]) {
+  it("shows as many options as fit, up to 10, with an empty line before the hint from 14 rows", () => {
+    for (const [rows, count, footer, shown] of [
+      [24, 30, false, 10],
+      [24, 3, false, 3],
+      [14, 30, false, 8],
+      [14, 30, true, 7],
+      [13, 30, false, 8],
+      [13, 30, true, 7],
+      [8, 30, false, 3],
+      [8, 30, true, 2],
+      [5, 30, true, 1],
+    ] as const) {
+      const { term, frame } = pick(many(count), footer ? { footer: "Places: Overture Maps" } : {}, fakeTerminal(80, rows));
+      const name = `${count} in ${rows} rows${footer ? " with a footer" : ""}`;
+      assert.equal(frame().filter((line) => /^[› ] Place \d/.test(line)).length, shown, name);
+      assert.equal(frame().filter((line) => line === "").length, rows >= 14 ? 1 : 0, name);
+      term.press("escape");
+    }
+  });
+
+  it("has only the chosen row's marker and label in orange", () => {
+    const { term } = pick(CITIES, { style: color, footer: "Places: Overture Maps" });
+    term.press("down");
+    const last = term.writes.at(-1) ?? "";
+    assert.ok(last.includes(`${color.accent("›")} ${color.accent("Nara")}    ${color.dim("Japan")}\r\n`), JSON.stringify(last));
+    assert.equal(last.match(/38;2;/g)?.length, 2);
+    assert.ok(last.includes(`  ${color.bold("Add to Japan Trip")}\r\n`), "the title is bold");
+    assert.ok(last.includes(`  ${color.dim("Places: Overture Maps")}\r\n`));
+    term.press("escape");
+  });
+
+  // The cursor rests on a line of its own under the frame.
+  it("never draws more lines than the window has above the cursor's", () => {
+    for (const rows of [8, 10, 12, 13, 14, 24]) {
       const { term, frame } = pick(many(30), { footer: "Places: Overture Maps" }, fakeTerminal(80, rows));
       for (let i = 0; i < 30; i += 1) {
-        assert.ok(frame().length <= rows, `${frame().length} lines in ${rows} rows`);
+        assert.ok(frame().length < rows, `${frame().length} lines in ${rows} rows`);
         term.press("down");
       }
       term.press("escape");
@@ -135,9 +169,9 @@ describe("pickList", () => {
       { footer: "Places\n\u001b[2Jby Overture" },
       fakeTerminal(60),
     );
-    assert.equal(frame().length, 4);
+    assert.equal(frame().length, 5);
     assert.ok(frame()[1]?.startsWith("› Kyoto xxx"));
-    assert.equal(frame()[2], "Places by Overture");
+    assert.equal(frame()[3], "  Places by Overture");
     for (const line of frame()) assert.ok(displayWidth(line) <= 60);
     assert.ok(!term.written().includes("\u001b[31m") && !term.written().includes("\u001b[2J"));
     term.press("escape");
@@ -153,20 +187,38 @@ describe("pickList", () => {
 
 function read(label: string, mask = false, term = fakeTerminal()) {
   const result = readLine(term, new Screen(term), style, label, { mask });
-  return { term, result, frame: () => lastFrame(term.written()) };
+  return {
+    term,
+    result,
+    /** The last frame, without the space the cursor is drawn on at the end of a line. */
+    frame: () => lastFrame(term.written()).map((line) => line.trimEnd()),
+    cursor: () => cursorOf(term),
+  };
+}
+
+/** The column of the drawn cursor, and what it is on. */
+function cursorOf(term: FakeTerminal): [number, string] | null {
+  const vt = new Vt(term.columns(), term.rows());
+  vt.write(term.written());
+  assert.equal(vt.cursorShown, false, "the terminal's own cursor is hidden");
+  const at = vt.drawnCursor();
+  return at && [at.col, at.on];
 }
 
 describe("readLine", () => {
   it("returns the text, trimmed, and leaves it in the scrollback", async () => {
-    const { term, result, frame } = read("Map title");
-    assert.deepEqual(frame(), ["Map title: "]);
+    const { term, result, frame, cursor } = read("Map title");
+    assert.deepEqual(frame(), ["  Map title:"]);
+    assert.deepEqual(cursor(), [13, " "]);
     term.press("char", "  Japan Trp ");
     for (const name of ["left", "left"] as const) term.press(name);
     term.press("char", "i");
-    assert.deepEqual(frame(), ["Map title:   Japan Trip "]);
+    assert.deepEqual(frame(), ["  Map title:   Japan Trip"]);
+    assert.deepEqual(cursor(), [24, "p"]);
     term.press("enter");
     assert.equal(await result, "Japan Trip");
-    assert.ok(stripAnsi(term.written()).endsWith("Map title: Japan Trip\r\n"));
+    assert.ok(stripAnsi(term.written()).endsWith("\r  Map title: Japan Trip\r\n"));
+    assert.equal(cursor(), null, "no cursor is left behind");
     assertDetached(term);
   });
 
@@ -189,7 +241,7 @@ describe("readLine", () => {
     const { term, result, frame } = read("Map title");
     term.press("char", "J");
     term.press("ctrl-d");
-    assert.deepEqual(frame(), ["Map title: J"]);
+    assert.deepEqual(frame(), ["  Map title: J"]);
     term.press("backspace");
     term.press("ctrl-d");
     assert.equal(await result, null);
@@ -197,26 +249,30 @@ describe("readLine", () => {
 
   it("masks a secret on the line and in the scrollback", async () => {
     const secret = "dias_pat_S3cr3tValue";
-    const { term, result, frame } = read("Personal access token", true);
+    const { term, result, frame, cursor } = read("Personal access token", true);
     for (const char of secret.slice(0, 8)) term.press("char", char);
     term.press("paste", secret.slice(8));
-    assert.deepEqual(frame(), [`Personal access token: ${"•".repeat(secret.length)}`]);
+    assert.deepEqual(frame(), [`  Personal access token: ${"•".repeat(secret.length)}`]);
     term.press("left");
+    assert.deepEqual(cursor(), [25 + secret.length - 1, "•"], "the character under the cursor is masked too");
     term.press("enter");
     assert.equal(await result, secret);
     const all = stripAnsi(term.written());
     assert.ok(!term.written().includes(secret));
-    // No part of it either: only the label and dots were ever drawn.
-    assert.match(all.replaceAll("Personal access token: ", ""), /^[•\r\n]*$/);
-    assert.ok(all.endsWith(`Personal access token: ${"•".repeat(8)}\r\n`), "its length is not told either");
+    // No part of it either: only the label, dots and the cursor's space were ever drawn.
+    assert.match(all.replaceAll("  Personal access token: ", ""), /^[• \r\n]*$/);
+    assert.ok(all.endsWith(`  Personal access token: ${"•".repeat(8)}\r\n`), "its length is not told either");
   });
 
   it("a line longer than the terminal stays on one row", () => {
-    const { term, frame } = read("Map title", false, fakeTerminal(30));
+    const { term, frame, cursor } = read("Map title", false, fakeTerminal(30));
     term.press("char", "a title that is far too long for this window");
     assert.equal(frame().length, 1);
-    assert.ok(displayWidth(frame()[0] ?? "") <= 30);
+    assert.ok(displayWidth(lastFrame(term.written())[0] ?? "") <= 30);
     assert.ok(frame()[0]?.endsWith("this window"));
+    assert.equal(cursor()?.[1], " ", "the cursor is in view, after the text");
+    term.press("home");
+    assert.deepEqual(cursor(), [13, "a"]);
     term.press("escape");
   });
 });
@@ -229,7 +285,8 @@ describe("confirmLine", () => {
 
   it("asks with [y/N]", async () => {
     const { term, result } = ask();
-    assert.deepEqual(lastFrame(term.written()), ["Delete Japan Trip? [y/N] "]);
+    assert.deepEqual(lastFrame(term.written()), ["  Delete Japan Trip? [y/N]  "]);
+    assert.deepEqual(cursorOf(term), [27, " "], "the cursor waits after the question");
     assert.ok(!term.written().includes("\u001b[31m"));
     term.press("enter");
     await result;
@@ -240,7 +297,7 @@ describe("confirmLine", () => {
       const { term, result } = ask();
       term.press("char", text);
       assert.equal(await result, true);
-      assert.ok(term.written().endsWith("Delete Japan Trip? yes\r\n"));
+      assert.ok(term.written().endsWith("\u001b[?25l  Delete Japan Trip? yes\r\n"));
       assertDetached(term);
     });
 
@@ -257,7 +314,7 @@ describe("confirmLine", () => {
       const { term, result } = ask();
       press(term);
       assert.equal(await result, false);
-      assert.ok(term.written().endsWith("Delete Japan Trip? no\r\n"));
+      assert.ok(term.written().endsWith("\u001b[?25l  Delete Japan Trip? no\r\n"));
       assertDetached(term);
     });
 
@@ -293,6 +350,13 @@ describe("withStatus", () => {
     const before = term.writes.length;
     t.mock.timers.tick(5000);
     assert.equal(term.writes.length, before, "the timer is gone");
+  });
+
+  it("has only the pulsing star in orange", async () => {
+    const term = fakeTerminal();
+    await withStatus(term, new Screen(term), color, "Searching…", Promise.resolve());
+    assert.ok(term.written().includes(`${color.accent("✧")} ${color.dim("Searching…")}\r\n`));
+    assert.equal(term.written().match(/38;2;/g)?.length, 1);
   });
 
   it("passes the work's own error on", async (t) => {

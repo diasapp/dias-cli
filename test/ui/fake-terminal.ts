@@ -1,5 +1,6 @@
 // A Terminal without a terminal: it records what is written and hands keys to
 // the newest handler, as the real one does.
+import assert from "node:assert/strict";
 import type { KeyName } from "../../src/ui/keys.ts";
 import type { KeyHandler, Terminal } from "../../src/ui/term.ts";
 import { displayWidth, stripAnsi } from "../../src/output/style.ts";
@@ -60,20 +61,32 @@ export function fakeTerminal(columns = 80, rows = 24): FakeTerminal {
 const FRAME_START = "\u001b[?2026h";
 const FRAME_END = "\u001b[?2026l";
 
-/** The lines of every frame a Screen drew, without styling. */
+/**
+ * The lines of every frame a Screen drew, without styling. Each line ends with a
+ * line break, so the empty text after the last break is not a line of the frame:
+ * it is where the cursor rests, and takes a row of the window of its own.
+ */
 export function frames(written: string): string[][] {
   return written
     .split(FRAME_START)
     .slice(1)
-    .map((part) =>
-      stripAnsi(part.split(FRAME_END)[0] ?? "")
+    .map((part) => {
+      const lines = stripAnsi(part.split(FRAME_END)[0] ?? "")
         .split("\r\n")
-        .map((line) => line.replaceAll("\r", "")),
-    );
+        .map((line) => line.replaceAll("\r", ""));
+      assert.equal(lines.pop(), "", "a frame ends with a line break");
+      return lines;
+    });
 }
 
 export function lastFrame(written: string): string[] {
   return frames(written).at(-1) ?? [];
+}
+
+interface Cell {
+  /** Empty for the second half of a wide character. */
+  text: string;
+  inverse: boolean;
 }
 
 /**
@@ -91,7 +104,8 @@ export class Vt {
   wrapped = false;
   /** The window's first row. */
   private top = 0;
-  private cells: string[][] = [[]];
+  private cells: Cell[][] = [[]];
+  private inverse = false;
   /** Rows that carry on the row above. */
   private soft = new Set<number>();
 
@@ -102,9 +116,31 @@ export class Vt {
 
   /** The scrollback and the window, without trailing spaces and trailing empty rows. */
   rows(): string[] {
-    const rows = this.cells.map((row) => Array.from(row, (cell) => cell ?? " ").join("").trimEnd());
+    const rows = this.cells.map((row) => Array.from(row, (cell) => cell?.text ?? " ").join("").trimEnd());
     while (rows.length > 0 && rows.at(-1) === "") rows.pop();
     return rows;
+  }
+
+  /** The same, with a line that wrapped over several rows in one piece. */
+  lines(): string[] {
+    const lines: string[] = [];
+    this.cells.forEach((row, at) => {
+      const text = Array.from(row, (cell) => cell?.text ?? " ").join("");
+      if (this.soft.has(at)) lines.push((lines.pop() ?? "") + text);
+      else lines.push(text);
+    });
+    const trimmed = lines.map((line) => line.trimEnd());
+    while (trimmed.length > 0 && trimmed.at(-1) === "") trimmed.pop();
+    return trimmed;
+  }
+
+  /** Where the cursor a prompt draws in its text is, and what it is on. Null = there is none. */
+  drawnCursor(): { row: number; col: number; on: string } | null {
+    const found = this.cells.flatMap((line, row) =>
+      line.flatMap((cell, col) => (cell.inverse ? [{ row, col, on: cell.text }] : [])),
+    );
+    assert.ok(found.length <= 1, `${found.length} drawn cursors`);
+    return found[0] ?? null;
   }
 
   private down(): void {
@@ -123,8 +159,8 @@ export class Vt {
       this.soft.add(this.row);
     }
     const row = this.cells[this.row] ?? [];
-    row[this.col] = grapheme;
-    if (width === 2) row[this.col + 1] = "";
+    row[this.col] = { text: grapheme, inverse: this.inverse };
+    if (width === 2) row[this.col + 1] = { text: "", inverse: false };
     this.col += width;
   }
 
@@ -139,7 +175,10 @@ export class Vt {
       for (const at of this.soft) if (at > this.row || (at === this.row && this.col === 0)) this.soft.delete(at);
     } else if (params.startsWith("?") && (final === "h" || final === "l")) {
       if (params === "?25") this.cursorShown = final === "h";
-    } else if (final !== "m") throw new Error(`Unknown sequence ESC[${params}${final}`);
+    } else if (final === "m") {
+      if (params === "7") this.inverse = true;
+      else if (["27", "0", ""].includes(params)) this.inverse = false;
+    } else throw new Error(`Unknown sequence ESC[${params}${final}`);
   }
 
   write(bytes: string): void {
@@ -155,13 +194,13 @@ export class Vt {
 
   /** Another width: every line is wrapped again, and the cursor stays on its character. */
   reflow(width: number): void {
-    const cells: string[][] = [];
+    const cells: Cell[][] = [];
     const soft = new Set<number>();
     let [cursorRow, cursorCol] = [0, 0];
     for (let from = 0; from < this.cells.length; ) {
       let to = from + 1;
       while (this.soft.has(to)) to += 1;
-      const line: string[] = [];
+      const line: Cell[] = [];
       const start = cells.length;
       for (let row = from; row < to; row += 1) {
         if (row === this.row) {

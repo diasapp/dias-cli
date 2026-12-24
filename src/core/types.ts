@@ -181,7 +181,7 @@ export type OutputMode = "text" | "json" | "jsonl";
 export interface Style {
   /** 0 = none, 4 = 16 colours, 8 = 256, 24 = truecolor. */
   readonly depth: 0 | 4 | 8 | 24;
-  /** International orange, the CLI's one accent. */
+  /** International orange, the CLI's one accent: only for the chosen row of a list and the loading pulse. */
   accent(text: string): string;
   bold(text: string): string;
   /** Secondary text. */

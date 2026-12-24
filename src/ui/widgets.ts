@@ -1,10 +1,12 @@
 // The pieces every prompt is made of: a list to pick from, a line to type on,
-// a yes or no, and a status line for a wait.
+// a yes or no, and a status line for a wait. They keep to the home screen's two
+// columns: a marker in the first, text from the third.
 import type { PickOption, Style } from "../core/types.ts";
 import { STAR } from "../output/style.ts";
+import { INDENT } from "./home.ts";
 import type { Key } from "./keys.ts";
 import { LineBuffer } from "./line.ts";
-import type { Screen } from "./screen.ts";
+import { withCursor, type Screen } from "./screen.ts";
 import type { Terminal } from "./term.ts";
 
 /** Ctrl-C during a wait. The home screen quits on it. */
@@ -40,25 +42,32 @@ export function pickList(term: Terminal, screen: Screen, config: PickConfig): Pr
   const labelWidth = Math.max(...labels.map((label) => style.width(label)));
 
   const draw = () => {
-    const columns = term.columns();
-    const room = Math.max(3, Math.min(options.length, term.rows() - 6, 10));
+    const columns = screen.columns();
+    const text = columns - INDENT.length;
+    // A short window gets the list without the empty lines around it.
+    const airy = term.rows() >= 14;
+    // Around the options: the title and the hint, the empty line, the two "more" lines, the footer, the cursor's own line.
+    const fixed = 2 + (airy ? 1 : 0) + 2 + (config.footer ? 1 : 0) + 1;
+    const room = Math.max(1, Math.min(options.length, term.rows() - fixed, 10));
     if (selected < top) top = selected;
     if (selected >= top + room) top = selected - room + 1;
-    const lines = [style.bold(style.truncate(config.title, columns))];
-    if (top > 0) lines.push(style.dim(`  ↑ ${top} more`));
+    const lines = [INDENT + style.bold(style.truncate(config.title, text))];
+    if (top > 0) lines.push(INDENT + style.dim(`↑ ${top} more`));
     for (let i = top; i < Math.min(options.length, top + room); i += 1) {
       const label = labels[i] ?? "";
       const detail = options[i]?.detail ? style.clean(options[i]?.detail ?? "") : "";
       const on = i === selected;
+      // Orange marks the chosen row.
       const marker = on ? style.accent("›") : " ";
-      const name = style.padEnd(on ? style.bold(label) : label, labelWidth);
-      const line = `${marker} ${name}${detail ? `  ${style.dim(detail)}` : ""}`;
+      const name = style.padEnd(on ? style.accent(label) : label, labelWidth);
+      const line = `${marker} ${name}${detail ? `   ${style.dim(detail)}` : ""}`;
       lines.push(style.truncate(line, columns));
     }
     const below = options.length - (top + room);
-    if (below > 0) lines.push(style.dim(`  ↓ ${below} more`));
-    if (config.footer) lines.push(style.dim(style.truncate(style.clean(config.footer), columns)));
-    lines.push(style.dim(config.hint ?? "↑↓ to move · Enter to choose · Esc to cancel"));
+    if (below > 0) lines.push(INDENT + style.dim(`↓ ${below} more`));
+    if (airy) lines.push("");
+    if (config.footer) lines.push(INDENT + style.dim(style.truncate(style.clean(config.footer), text)));
+    lines.push(INDENT + style.dim(style.truncate(config.hint ?? "↑↓ to move · Enter to choose · Esc to cancel", text)));
     screen.render({ lines });
   };
 
@@ -120,11 +129,12 @@ export function readLine(
   const buffer = new LineBuffer(4096);
   const prefix = `${label}: `;
   const mask = options.mask ? "•" : undefined;
+  const start = INDENT.length + style.width(prefix);
 
   const draw = () => {
-    const room = term.columns() - style.width(prefix) - 1;
+    const room = screen.columns() - start - 1;
     const { visible, cursorCol } = buffer.view(room, mask);
-    screen.render({ lines: [style.dim(prefix) + visible], cursor: { row: 0, col: style.width(prefix) + cursorCol } });
+    screen.render({ lines: [INDENT + style.dim(prefix) + withCursor(visible, cursorCol)] });
   };
 
   return new Promise((resolve) => {
@@ -132,7 +142,7 @@ export function readLine(
       offKey();
       offResize();
       if (value === null) screen.clear();
-      else screen.commit([style.dim(prefix) + (mask ? mask.repeat(Math.min(8, value.length)) : style.clean(value))]);
+      else screen.commit([INDENT + style.dim(prefix) + (mask ? mask.repeat(Math.min(8, value.length)) : style.clean(value))]);
       resolve(value);
     };
     const offResize = term.onResize(draw);
@@ -150,8 +160,7 @@ export function readLine(
 export function confirmLine(term: Terminal, screen: Screen, style: Style, question: string): Promise<boolean> {
   const text = style.clean(question);
   const draw = () => {
-    const line = `${text} ${style.dim("[y/N]")} `;
-    screen.render({ lines: [line], cursor: { row: 0, col: Math.min(style.width(line), term.columns() - 1) } });
+    screen.render({ lines: [`${INDENT}${text} ${style.dim("[y/N]")} ${withCursor("", 0)}`] });
   };
   return new Promise((resolve) => {
     const offResize = term.onResize(draw);
@@ -161,7 +170,7 @@ export function confirmLine(term: Terminal, screen: Screen, style: Style, questi
       const yes = key.name === "char" && key.text.toLowerCase() === "y";
       offKey();
       offResize();
-      screen.commit([`${text} ${style.dim(yes ? "yes" : "no")}`]);
+      screen.commit([`${INDENT}${text} ${style.dim(yes ? "yes" : "no")}`]);
       resolve(yes);
     });
     draw();

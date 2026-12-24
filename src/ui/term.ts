@@ -23,6 +23,8 @@ export interface Terminal {
 const PASTE_ON = "\u001b[?2004h";
 const PASTE_OFF = "\u001b[?2004l";
 const CURSOR_ON = "\u001b[?25h";
+/** How long the terminal's size has to stay the same before the screen is drawn again. */
+const RESIZE_REST_MS = 80;
 
 type RawStream = NodeJS.ReadStream & { setRawMode?: (mode: boolean) => unknown };
 
@@ -69,8 +71,19 @@ function createTerminal(rt: Runtime): Terminal {
       };
     },
     onResize(listener) {
-      stdout.on("resize", listener);
-      return () => void stdout.off("resize", listener);
+      // A dragged window or a panel sliding open changes size many times in a row.
+      // Drawing at a width the terminal has already left wraps the lines and leaves
+      // a stray one behind, so the listener runs once the size has come to rest.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const onResize = () => {
+        clearTimeout(timer);
+        timer = setTimeout(listener, RESIZE_REST_MS);
+      };
+      stdout.on("resize", onResize);
+      return () => {
+        clearTimeout(timer);
+        stdout.off("resize", onResize);
+      };
     },
     write(text) {
       stdout.write(text);

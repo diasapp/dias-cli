@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createStyle, displayWidth, stripAnsi } from "../../src/output/style.ts";
-import { boxLines, headerLines, rule, shortcutLines, type HomeInfo } from "../../src/ui/home.ts";
+import { boxLines, headerLines, INDENT, menuLines, rule, shortcutLines, type HomeInfo } from "../../src/ui/home.ts";
 import { MARK_WIDTH, markLines } from "../../src/ui/mark.ts";
 
 const plain = createStyle(0);
 const color = createStyle(24);
-const WIDTHS = [100, 60, 59, 40, 39, 20];
+const WIDTHS = [100, 60, 40, 34, 33, 20];
 
 const info = (overrides: Partial<HomeInfo> = {}): HomeInfo => ({
   version: "0.1.0",
@@ -19,18 +19,18 @@ const info = (overrides: Partial<HomeInfo> = {}): HomeInfo => ({
 const SIGNED_OUT = info({ signedIn: false, username: null, map: null });
 
 describe("the mark", () => {
-  it("is 7 lines of 13 columns", () => {
+  it("is 5 lines of 9 columns", () => {
     const lines = markLines();
-    assert.equal(lines.length, 7);
-    assert.equal(MARK_WIDTH, 13);
-    for (const line of lines) assert.equal(displayWidth(line), 13);
+    assert.equal(lines.length, 5);
+    assert.equal(MARK_WIDTH, 9);
+    for (const line of lines) assert.equal(displayWidth(line), 9);
   });
 
   it("is the same from the left and from the right", () => {
     for (const line of markLines()) assert.equal([...line].reverse().join(""), line);
   });
 
-  it("decodes to a 13 by 13 star, the same from every side", () => {
+  it("decodes to a 9 by 9 star, the same from every side", () => {
     const rows: string[] = [];
     for (const line of markLines()) {
       const cells = [...line];
@@ -38,15 +38,15 @@ describe("the mark", () => {
       rows.push(cells.map((cell) => (cell === "▀" || cell === "█" ? "#" : ".")).join(""));
       rows.push(cells.map((cell) => (cell === "▄" || cell === "█" ? "#" : ".")).join(""));
     }
-    assert.equal(rows.pop(), ".".repeat(13), "the last half row is empty");
-    assert.equal(rows.length, 13);
+    assert.equal(rows.pop(), ".".repeat(9), "the last half row is empty");
+    assert.equal(rows.length, 9);
     rows.forEach((row, i) => {
-      assert.equal(row, rows[12 - i], `row ${i} mirrors row ${12 - i}`);
+      assert.equal(row, rows[8 - i], `row ${i} mirrors row ${8 - i}`);
       assert.equal([...row].reverse().join(""), row, `row ${i} is a palindrome`);
       assert.equal(rows.map((other) => other[i]).join(""), row, `column ${i} is row ${i}`);
     });
-    assert.equal(rows[6], "#".repeat(13), "the long points reach the edges");
-    assert.equal(rows[0], "......#......", "and are one pixel wide");
+    assert.equal(rows[4], "#".repeat(9), "the long points reach the edges");
+    assert.equal(rows[0], "....#....", "and are one pixel wide");
   });
 });
 
@@ -65,35 +65,31 @@ describe("the header", () => {
             assert.ok(displayWidth(line) <= columns, `${displayWidth(line)} > ${columns}: ${stripAnsi(line)}`);
     });
 
-  it("sits beside the mark from 60 columns", () => {
-    for (const columns of [100, 60]) {
-      const lines = headerLines(plain, columns, info());
-      assert.equal(lines.length, 7);
-      const mark = markLines();
-      lines.forEach((line, i) => assert.ok(line.startsWith(` ${mark[i]}`), `row ${i} starts with the mark`));
-      const text = lines.map((line) => line.slice(1 + MARK_WIDTH).trim());
-      assert.deepEqual(text, ["", "", "dias cli 0.1.0", "@julian", "Japan Trip · 12 places", "", ""]);
-    }
-  });
-
-  it("goes below the mark from 40 to 59 columns", () => {
-    for (const columns of [59, 40])
+  it("sits beside the middle rows of the mark from 34 columns", () => {
+    const mark = markLines().map((line) => line.trimEnd());
+    const beside = (row: number, text: string) => (mark[row] ?? "").padEnd(MARK_WIDTH + 3) + text;
+    for (const columns of [100, 34])
       assert.deepEqual(headerLines(plain, columns, info()), [
-        ...markLines().map((line) => ` ${line}`),
+        mark[0],
+        beside(1, "dias cli 0.1.0"),
+        beside(2, "@julian"),
+        beside(3, "Japan Trip · 12 places"),
+        mark[4],
         "",
-        " dias cli 0.1.0",
-        " @julian",
-        " Japan Trip · 12 places",
       ]);
   });
 
-  it("drops the mark under 40 columns", () => {
-    assert.deepEqual(headerLines(plain, 39, info()), ["dias cli 0.1.0", "@julian", "Japan Trip · 12 places"]);
-    assert.deepEqual(headerLines(plain, 20, info()), ["dias cli 0.1.0", "@julian", "Japan Trip · 12 pla…"]);
+  it("drops the mark under 34 columns", () => {
+    assert.deepEqual(headerLines(plain, 33, info()), ["dias cli 0.1.0", "@julian", "Japan Trip · 12 places", ""]);
+    assert.deepEqual(headerLines(plain, 20, info()), ["dias cli 0.1.0", "@julian", "Japan Trip · 12 pla…", ""]);
+  });
+
+  it("has no spaces at the end of a line", () => {
+    for (const columns of WIDTHS) for (const line of headerLines(plain, columns, info())) assert.equal(line, line.trimEnd());
   });
 
   it("says what the account is", () => {
-    const text = (value: HomeInfo) => headerLines(plain, 39, value).slice(1);
+    const text = (value: HomeInfo) => headerLines(plain, 33, value).slice(1, -1);
     assert.deepEqual(text(SIGNED_OUT), ["Not signed in", "Add places to your Dias maps"]);
     assert.deepEqual(text(info({ username: null, map: null })), ["…", "No map in focus"]);
     assert.deepEqual(text(info({ map: null })), ["@julian", "No map in focus"]);
@@ -102,7 +98,7 @@ describe("the header", () => {
 
   it("cuts a long map title with an ellipsis", () => {
     const lines = headerLines(plain, 60, info({ map: { title: "A very long title ".repeat(10), detail: "12 places" } }));
-    const line = lines[4] ?? "";
+    const line = lines[3] ?? "";
     assert.equal(displayWidth(line), 60);
     assert.ok(line.endsWith("…"));
   });
@@ -124,41 +120,119 @@ describe("the header", () => {
     for (const columns of WIDTHS) assert.ok(!headerLines(plain, columns, info()).join("").includes("\u001b"));
   });
 
-  it("uses international orange as its only truecolor", () => {
-    const all = headerLines(color, 100, info()).join("\n");
-    const colors = new Set([...all.matchAll(/38;2;[\d;]+/g)].map((match) => match[0]));
-    assert.deepEqual([...colors], ["38;2;255;79;0"]);
+  it("has a bold name and nothing in orange", () => {
+    for (const columns of WIDTHS)
+      for (const value of [info(), SIGNED_OUT]) {
+        const lines = headerLines(color, columns, value);
+        assert.doesNotMatch(lines.join("\n"), /38;2;/);
+        assert.ok(lines.some((line) => line.endsWith(color.bold("dias cli 0.1.0"))));
+      }
+    for (const row of markLines()) assert.equal(row, stripAnsi(row), "the mark has the terminal's own colour");
   });
 });
 
-describe("the input box", () => {
-  const box = (overrides: Partial<Parameters<typeof boxLines>[2]> = {}, columns = 40) =>
-    boxLines(plain, columns, { visible: "", cursorCol: 0, placeholder: "Add a place", below: ["hint"], ...overrides });
+/** The drawn cursor on `text`. */
+const on = (text: string) => `\u001b[7m${text}\u001b[27m`;
 
-  it("is a line between two rules, with the hint under it", () => {
-    assert.deepEqual(box({ visible: "kyoto", cursorCol: 3 }), {
-      lines: ["─".repeat(40), "> kyoto", "─".repeat(40), "hint"],
-      cursor: { row: 1, col: 5 },
-    });
+describe("the input box", () => {
+  const box = (overrides: Partial<Parameters<typeof boxLines>[2]> = {}, columns = 40, style = plain) =>
+    boxLines(style, columns, { visible: "", cursorCol: 0, ghost: "Search", below: ["hint"], ...overrides });
+
+  it("is a line between two rules, with what belongs under it as given", () => {
+    assert.deepEqual(box({ visible: "kyoto", cursorCol: 3, below: ["  one", "› two"] }), [
+      "─".repeat(40),
+      `> kyo${on("t")}o`,
+      "─".repeat(40),
+      "  one",
+      "› two",
+    ]);
+    assert.equal(box({ visible: "kyoto", cursorCol: 5, ghost: "" })[1], `> kyoto${on(" ")}`);
     assert.equal(rule(plain, 7), "─".repeat(7));
   });
 
-  it("shows the placeholder while nothing is typed, with the cursor at its start", () => {
-    const { lines, cursor } = box();
-    assert.equal(lines[1], "> Add a place");
-    assert.deepEqual(cursor, { row: 1, col: 2 });
+  it("shows the ghost while nothing is typed, with the cursor on its first character", () => {
+    assert.equal(box()[1], `> ${on("S")}earch`);
+    const line = box({}, 40, color)[1] ?? "";
+    assert.ok(line.endsWith(` ${on("S")}${color.dim("earch")}`), "the rest is dim");
   });
 
-  it("cuts a placeholder that does not fit", () => {
-    const line = box({ placeholder: "Add a place to a very long title" }, 20).lines[1] ?? "";
+  it("shows the ghost after what is typed, only with the cursor at the end", () => {
+    const typed = { visible: "/s", ghost: "how" };
+    assert.equal(box({ ...typed, cursorCol: 2 })[1], `> /s${on("h")}ow`);
+    assert.equal(box({ ...typed, cursorCol: 2 }, 40, color)[1], `> /s${on("h")}${color.dim("ow")}`);
+    assert.equal(box({ ...typed, cursorCol: 1 })[1], `> /${on("s")}`);
+    assert.equal(box({ ...typed, ghost: "", cursorCol: 2 })[1], `> /s${on(" ")}`);
+  });
+
+  it("never lets the ghost widen the line", () => {
+    for (let length = 0; length <= 17; length += 1) {
+      const line = box({ visible: "x".repeat(length), cursorCol: length, ghost: "a long ghost, too long" }, 20)[1] ?? "";
+      assert.ok(displayWidth(line) <= 20, `${displayWidth(line)}: ${stripAnsi(line)}`);
+      assert.ok(stripAnsi(line).startsWith(`> ${"x".repeat(length)}`));
+    }
+  });
+
+  it("cuts a ghost that does not fit", () => {
+    const line = box({ ghost: "Search for a place to add to a very long title" }, 20)[1] ?? "";
     assert.equal(displayWidth(line), 20);
     assert.ok(line.endsWith("…"));
+  });
+
+  it("has a plain `>` and no orange", () => {
+    for (const visible of ["", "kyoto"]) {
+      const lines = box({ visible, cursorCol: visible.length }, 40, color);
+      assert.doesNotMatch(lines.join("\n"), /38;2;/);
+      assert.ok(lines[1]?.startsWith("> "));
+    }
+  });
+});
+
+describe("the list of commands", () => {
+  const ROWS = [
+    { name: "map", summary: "Switch maps" },
+    { name: "show", summary: "List the places" },
+    { name: "open", summary: "Open this map" },
+    { name: "logout", summary: "Sign out" },
+  ];
+
+  it("marks the chosen row, and pads the names to one width", () => {
+    assert.deepEqual(menuLines(plain, ROWS, 1, 8), [
+      "  /map      Switch maps",
+      "› /show     List the places",
+      "  /open     Open this map",
+      "  /logout   Sign out",
+    ]);
+  });
+
+  it("has only the chosen row in orange, and the summaries dim", () => {
+    const lines = menuLines(color, ROWS, 2, 8);
+    assert.equal(lines[2], `${color.accent("›")} ${color.accent("/open  ")}   ${color.dim("Open this map")}`);
+    assert.equal(lines[0], `  /map      ${color.dim("Switch maps")}`);
+    assert.deepEqual(
+      lines.map((line) => line.includes("38;2;")),
+      [false, false, true, false],
+    );
+  });
+
+  it("shows at most `room` rows, which follow the chosen one", () => {
+    const names = (chosen: number, room: number) =>
+      menuLines(plain, ROWS, chosen, room).map((line) => line.split("   ")[0]?.trim());
+    assert.deepEqual(names(0, 2), ["› /map", "/show"]);
+    assert.deepEqual(names(1, 2), ["/map", "› /show"]);
+    assert.deepEqual(names(2, 2), ["/show", "› /open"]);
+    assert.deepEqual(names(3, 2), ["/open", "› /logout"]);
+    assert.deepEqual(names(3, 1), ["› /logout"]);
+  });
+
+  it("keeps its columns while it scrolls", () => {
+    for (const chosen of [0, 3]) assert.equal(menuLines(plain, ROWS, chosen, 1)[0]?.indexOf("S"), 12);
   });
 });
 
 it("the shortcuts fit 60 columns", () => {
   for (const style of [plain, color])
     for (const line of shortcutLines(style)) assert.ok(displayWidth(line) <= 60, `${displayWidth(line)}: ${line}`);
-  for (const word of ["/map", "/show", "/open", "/help", "Esc"])
-    assert.ok(shortcutLines(plain).some((line) => line.trim().startsWith(word)), word);
+  const lines = shortcutLines(plain);
+  for (const word of ["Kyoto", "/", "→", "/map", "/show", "/open", "/help", "Esc"])
+    assert.ok(lines.some((line) => line.startsWith(`${INDENT}${word} `)), word);
 });

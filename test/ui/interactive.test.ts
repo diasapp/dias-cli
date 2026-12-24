@@ -13,8 +13,8 @@ import type {
 import { DiasError } from "../../src/core/errors.ts";
 import type { ApiClient, CommandDef, ConfigStore, Identity, Session } from "../../src/core/types.ts";
 import { createStyle, displayWidth, stripAnsi } from "../../src/output/style.ts";
-import { headerLines } from "../../src/ui/home.ts";
-import { runInteractive } from "../../src/ui/interactive.ts";
+import { headerLines, HOME_COMMANDS } from "../../src/ui/home.ts";
+import { offered, runInteractive } from "../../src/ui/interactive.ts";
 import { fakeContext, fakeMap, fakeOutput, fakeRuntime, ME, memoryConfig } from "../helpers.ts";
 import { frames, lastFrame, Vt } from "./fake-terminal.ts";
 
@@ -25,6 +25,10 @@ const ENTER = "\r";
 const ESC = "\u001b";
 const UP = "\u001b[A";
 const DOWN = "\u001b[B";
+const RIGHT = "\u001b[C";
+const LEFT = "\u001b[D";
+const TAB = "\t";
+const BACKSPACE = "\u007f";
 const CTRL_C = "\u0003";
 const CTRL_D = "\u0004";
 const TIMEOUT = 2000;
@@ -135,9 +139,19 @@ interface Options {
   commands?: readonly CommandDef[];
   columns?: number;
   rows?: number;
+  /** Draws in truecolor. */
+  color?: boolean;
 }
 
-/** What the header looks like at 80 columns: signed out, or @julian and their map. */
+/** The empty columns on both sides of the home screen. */
+const MARGIN = 2;
+/** A drawn line without its left margin. */
+const inside = (line: string) => (line.startsWith(" ".repeat(MARGIN)) ? line.slice(MARGIN) : line);
+const HINT = "  ? for shortcuts";
+/** What the line under the box says while the box offers a command. */
+const FILL = "  → to fill it in";
+
+/** What the header looks like at 80 columns: signed out, or @julian and their map. It has an empty line above and under it. */
 function header(map: string | null, signedIn = true): string[] {
   const info = {
     version: "0.1.0",
@@ -145,15 +159,16 @@ function header(map: string | null, signedIn = true): string[] {
     username: signedIn ? ME.username : null,
     map: map === null ? null : { title: map, detail: null },
   };
-  return headerLines(createStyle(0), 80, info).map((line) => line.trimEnd());
+  return ["", ...headerLines(createStyle(0), 80 - 2 * MARGIN, info)];
 }
 
-const RULE = "─".repeat(80);
-const box = (placeholder: string) => [RULE, `> ${placeholder}`, RULE, "? for shortcuts"];
+const RULE = "─".repeat(80 - 2 * MARGIN);
+const box = (text: string, under = HINT) => [RULE, `> ${text}`, RULE, under];
+const PLACEHOLDER = "Search for a place to add to Japan Trip";
 
 function open(
   t: TestContext,
-  { api, session, config = focused(), commands = COMMANDS, columns = 80, rows = 24 }: Options = {},
+  { api, session, config = focused(), commands = COMMANDS, columns = 80, rows = 24, color = false }: Options = {},
 ) {
   const rt = fakeRuntime({ tty: true });
   let raw = false;
@@ -167,16 +182,18 @@ function open(
     ...(api ? { api } : {}),
     ...(session ? { session } : {}),
   });
+  if (color) Object.assign(ctx.out, { style: createStyle(24) });
 
   const vt = new Vt(columns, rows);
   let drawn = 0;
-  /** The scrollback and the window as they are now. */
-  const screen = () => {
+  const replay = () => {
     const all = rt.out.text();
     vt.write(all.slice(drawn));
     drawn = all.length;
-    return vt.rows();
+    return vt;
   };
+  /** The scrollback and the window as they are now, without the left margin. */
+  const screen = () => replay().rows().map(inside);
 
   let mark = 0;
   /** What was written since the last `type`, without styling. */
@@ -214,12 +231,20 @@ function open(
     ctx,
     config,
     screen,
-    /** Another window width, with everything on screen wrapped again. */
-    resize(width: number) {
-      screen();
-      vt.reflow(width);
+    /** The same, with a line that wrapped over several rows in one piece. */
+    lines: () => replay().lines().map(inside),
+    /** The column of the drawn cursor, without the margin, and what it is on. */
+    cursor() {
+      const at = replay().drawnCursor();
+      return at && [at.col - MARGIN, at.on];
+    },
+    /** Another window width, with everything on screen wrapped again. Waits until something is drawn at that width. */
+    async resize(width: number) {
+      replay().reflow(width);
       Object.assign(rt.out, { columns: width });
+      const before = rt.out.text().length;
       rt.out.emit("resize");
+      await until(() => rt.out.text().length > before);
     },
     /** One header is on screen, it is up to date, and no two empty lines follow each other. */
     assertTidy(headers = 1) {
@@ -227,17 +252,19 @@ function open(
       const at = lines.flatMap((line, i) => (line.includes("dias cli 0.1.0") ? [i] : []));
       assert.equal(at.length, headers, `${at.length} headers:\n${lines.join("\n")}`);
       lines.forEach((line, i) => assert.ok(line !== "" || lines[i + 1] !== "", `two empty lines at ${i}:\n${lines.join("\n")}`));
+      for (const line of vt.lines()) assert.ok(line === "" || line.startsWith(" ".repeat(MARGIN)), `no margin: ${line}`);
+      assert.equal(vt.cursorShown, false, "the terminal's own cursor is hidden");
     },
     since,
     until,
     type,
     text: () => stripAnsi(rt.out.text()),
-    /** The last frame drawn since the last key. */
-    frame: () => lastFrame(rt.out.text().slice(mark)),
+    /** The last frame drawn since the last key, without the left margin and the spaces at the end of a line. */
+    frame: () => lastFrame(rt.out.text().slice(mark)).map((line) => inside(line).trimEnd()),
     ready: () => until("? for shortcuts"),
     /** Types a line, then Enter. */
-    async submit(line: string) {
-      await until(() => home.frame().includes("? for shortcuts"));
+    async submit(line: string, hint = HINT) {
+      await until(() => home.frame().some((row) => row.includes(hint) || row === FILL));
       type(line);
       await until(`> ${line}`);
       type(ENTER);
@@ -245,8 +272,18 @@ function open(
     /** Waits for a result, then for the prompt that follows it. */
     async result(text: string, headers = 1) {
       await until(text);
-      await until(() => home.frame().includes("? for shortcuts"));
+      await until(() => home.frame().some((row) => row === HINT || row === FILL));
       home.assertTidy(headers);
+    },
+    /** Waits until the drawn cursor is right after `line`. */
+    async cursorAfter(line: string) {
+      await until(() => home.cursor()?.[0] === `> ${line}`.length);
+    },
+    /** Turns down the command the box offers. */
+    async turnDown() {
+      assert.ok(home.frame().includes(FILL), home.frame().join("\n"));
+      type(ESC);
+      await until(() => home.frame().includes(HINT));
     },
     /** The home screen ended with 0 and gave the terminal back. */
     async ended() {
@@ -263,7 +300,7 @@ function open(
     async leave() {
       type(ESC);
       await home.ended();
-      assert.ok(!screen().includes("? for shortcuts"), "the prompt is gone");
+      assert.ok(!screen().includes(HINT), "the prompt is gone");
     },
   };
   return home;
@@ -282,9 +319,18 @@ test("signed out: says so, adds nothing, and Esc leaves", async (t) => {
   assert.ok(home.since().includes("> Press Enter to sign in"));
 
   await home.submit("kyoto");
-  await home.result("Type /login");
-  assert.match(home.since(), /> kyoto\r\nNot signed in\r\nType \/login\r\n/);
+  await home.result("Not signed in");
+  assert.deepEqual(home.screen(), [
+    ...header(null, false),
+    "> kyoto",
+    "",
+    "  Not signed in",
+    "",
+    ...box("/login", FILL),
+  ]);
   assert.deepEqual(calls, []);
+  await home.turnDown();
+  assert.deepEqual(home.frame(), box("Press Enter to sign in"));
   await home.leave();
 });
 
@@ -329,10 +375,11 @@ test("signing in: the link shows while the browser is open, then the header take
   const scene = signInScene();
   const home = open(t, { api: server().api, ...scene });
   await home.ready();
-  assert.deepEqual(home.screen(), [...header(null, false), "", ...box("Press Enter to sign in")]);
+  assert.deepEqual(home.screen(), [...header(null, false), ...box("Press Enter to sign in")]);
   home.type(ENTER);
   await home.until("Open this link:");
   await home.until(() => linkShown(home.screen()));
+  assert.deepEqual(home.lines().slice(-2), ["  Open this link:", `  ${LINK}`]);
 
   scene.browser.resolve();
   await home.until("Add places to");
@@ -341,11 +388,10 @@ test("signing in: the link shows while the browser is open, then the header take
   await home.result("Now adding to Japan Trip");
   assert.deepEqual(home.screen(), [
     ...header("Japan Trip · 12 places"),
-    "",
     "✦ Signed in as @julian",
     "✦ Now adding to Japan Trip",
     "",
-    ...box("Add a place to Japan Trip"),
+    ...box(PLACEHOLDER),
   ]);
   await home.leave();
 });
@@ -358,7 +404,13 @@ test("signing in with a code: the link stays while it is typed, then both go", a
   await home.until("Code: ");
   home.type("dias_ac_S3cr3t");
   await home.until("Code: •••");
-  assert.ok(linkShown(home.screen()), home.screen().join("\n"));
+  assert.deepEqual(home.lines(), [
+    ...header(null, false),
+    "  Open this link:",
+    `  ${LINK}`,
+    "",
+    `  Code: ${"•".repeat("dias_ac_S3cr3t".length)}`,
+  ]);
   home.type(ENTER);
   await home.until("Add places to");
   home.type(ENTER);
@@ -366,11 +418,10 @@ test("signing in with a code: the link stays while it is typed, then both go", a
   assert.deepEqual(scene.codes, ["dias_ac_S3cr3t"]);
   assert.deepEqual(home.screen(), [
     ...header("Japan Trip · 12 places"),
-    "",
     "✦ Signed in as @julian",
     "✦ Now adding to Japan Trip",
     "",
-    ...box("Add a place to Japan Trip"),
+    ...box(PLACEHOLDER),
   ]);
   assert.ok(!home.text().includes("S3cr3t"));
   await home.leave();
@@ -388,7 +439,7 @@ test("signing in with a code: the link goes even when the list of maps is long",
   await home.until("Add places to");
   home.type(ENTER);
   await home.until("Now adding to Japan Trip");
-  await home.until(() => home.frame().includes("? for shortcuts"));
+  await home.until(() => home.frame().includes(HINT));
   assert.ok(!linkShown(home.screen()), home.screen().join("\n"));
   home.assertTidy();
   await home.leave();
@@ -416,9 +467,8 @@ test("a warning during a sign-in stays on screen", async (t) => {
     await home.until("Add places to");
     home.type(ENTER);
     await home.result("Now adding to Japan Trip");
-    assert.deepEqual(home.screen().slice(7, 13), [
-      "",
-      KEYCHAIN,
+    assert.deepEqual(home.lines().slice(7, 12), [
+      `  ${KEYCHAIN}`,
       "✦ Signed in as @julian",
       "✦ Now adding to Japan Trip",
       "",
@@ -440,13 +490,12 @@ test("signing in after the header scrolled away prints a new one", async (t) => 
   await home.until("Add places to");
   home.type(ENTER);
   await home.result("Now adding to Japan Trip", 2);
-  assert.deepEqual(home.screen().slice(-15), [
+  assert.deepEqual(home.screen().slice(-14), [
     ...header("Japan Trip · 12 places"),
-    "",
     "✦ Signed in as @julian",
     "✦ Now adding to Japan Trip",
     "",
-    ...box("Add a place to Japan Trip"),
+    ...box(PLACEHOLDER),
   ]);
   assert.ok(!linkShown(home.screen()));
   await home.leave();
@@ -460,9 +509,9 @@ test("/logout puts the header back to signed out", async (t) => {
   await home.result("✦ Signed out");
   assert.deepEqual(home.screen(), [
     ...header(null, false),
-    "",
     "> /logout",
-    "✦ Signed out",
+    "",
+    "  ✦ Signed out",
     "",
     ...box("Press Enter to sign in"),
   ]);
@@ -532,12 +581,12 @@ test("the header has the remembered count at once, and the server's when it land
   assert.deepEqual(home.screen().slice(0, 7), header("Japan Trip · 7 places"));
   map.resolve(MAP);
   await home.until("12 places");
-  assert.deepEqual(home.screen(), [...header("Japan Trip · 12 places"), "", ...box("kyo")]);
+  assert.deepEqual(home.screen(), [...header("Japan Trip · 12 places"), ...box("kyo")]);
   assert.deepEqual(home.config.get("focus_places"), { map_id: MAP.id, places: 12 });
   home.type(ESC);
-  await home.until("> Add a place");
+  await home.until("> Search for a place");
   await home.leave();
-  assert.deepEqual(home.screen(), header("Japan Trip · 12 places"), "the header stays after leaving");
+  assert.deepEqual(home.screen(), header("Japan Trip · 12 places").slice(0, -1), "the header stays after leaving");
 });
 
 test("with no remembered count the header has the title alone until the server answers", async (t) => {
@@ -559,15 +608,18 @@ test("a resize redraws the box, and the header is still rewritten in its place",
   const home = open(t, { api: server().api });
   await home.until("12 places");
   for (const columns of [50, 100, 30]) {
-    home.resize(columns);
-    assert.equal(home.frame()[0], "─".repeat(columns));
-    assert.equal(home.frame().length, 4);
+    await home.resize(columns);
+    const rule = "─".repeat(columns - 2 * MARGIN);
+    const line = createStyle(0).truncate(`> ${PLACEHOLDER}`, columns - 2 * MARGIN);
+    assert.deepEqual(home.frame(), [rule, line, rule, HINT]);
+    assert.deepEqual(home.screen().slice(-4), home.frame());
+    assert.equal(home.screen().filter((row) => row.includes("─")).length, 2, "no stray line is left");
   }
   await home.submit("kyoto");
-  await home.until("Enter to add");
+  await home.until("› Kyoto");
   home.type(ENTER);
   await home.result("Kyoto added to");
-  assert.deepEqual(home.screen().slice(0, 4), ["dias cli 0.1.0", "@julian", "Japan Trip · 13 places", ""]);
+  assert.deepEqual(home.screen().slice(0, 5), ["", "dias cli 0.1.0", "@julian", "Japan Trip · 13 places", ""]);
   await home.leave();
 });
 
@@ -609,7 +661,7 @@ test("what the runtime says goes through the screen while it is up, and only the
   out.notice("a notice");
   out.progress("a step");
   assert.equal(home.rt.err.text(), "");
-  assert.deepEqual(home.screen().slice(7), ["", "> /map", "a warning", "a notice", "a step"]);
+  assert.deepEqual(home.screen().slice(7), ["> /map", "", "  a warning", "  a notice", "  a step"]);
   home.type(ESC);
   await home.ready();
   await home.leave();
@@ -630,10 +682,12 @@ test("a place is searched, picked and added", async (t) => {
   await home.submit("kyoto");
   await home.until("Enter to add");
   assert.deepEqual(of("search"), [[{ q: "kyoto", limit: 8 }]]);
-  assert.deepEqual(home.frame().slice(0, 3), [
-    "Add to Japan Trip",
-    "› Kyoto         City in Japan",
-    "  More places…  Look beyond the Dias catalog",
+  assert.deepEqual(home.frame(), [
+    "  Add to Japan Trip",
+    "› Kyoto          City in Japan",
+    "  More places…   Look beyond the Dias catalog",
+    "",
+    "  ↑↓ to move · Enter to add · Esc to cancel",
   ]);
   home.type(ENTER);
   await home.result("✦ Kyoto added to Japan Trip");
@@ -641,11 +695,11 @@ test("a place is searched, picked and added", async (t) => {
   assert.deepEqual(home.config.get("focus_places"), { map_id: MAP.id, places: 13 });
   assert.deepEqual(home.screen(), [
     ...header("Japan Trip · 13 places"),
-    "",
     "> kyoto",
+    "",
     "✦ Kyoto added to Japan Trip",
     "",
-    ...box("Add a place to Japan Trip"),
+    ...box(PLACEHOLDER),
   ]);
   await home.leave();
 });
@@ -683,7 +737,7 @@ test("More places searches open data, credits it and adds by its ref", async (t)
   await home.until("› More places…");
   home.type(ENTER);
   await home.until("Places: Overture Maps");
-  assert.ok(home.frame().includes("› Kyoto Cafe  Cafe · Oakland · California"));
+  assert.ok(home.frame().includes("› Kyoto Cafe   Cafe · Oakland · California"));
   assert.ok(!home.frame().some((line) => line.includes("More places…")));
   home.type(ENTER);
   await home.result("Kyoto Cafe added to Japan Trip");
@@ -759,20 +813,18 @@ test("no map in focus: Enter opens the picker and stores the choice", async (t) 
   home.type(ENTER);
   await home.until("Add places to");
   assert.equal(of("maps").length, 1);
-  assert.deepEqual(
-    home
-      .frame()
-      .slice(1, 4)
-      .map((line) => line.trimEnd()),
-    ["› Japan Trip  12 places · draft", "  Food        12 places · draft", "  New map…"],
-  );
+  assert.deepEqual(home.frame().slice(1, 4), [
+    "› Japan Trip   12 places · draft",
+    "  Food         12 places · draft",
+    "  New map…",
+  ]);
   home.type(DOWN);
   await home.until("› Food");
   home.type(ENTER);
   await home.result("Now adding to Food");
   assert.deepEqual(home.config.focus(SERVER, ME.id), { map_id: FOOD.id, ref: "@julian/food", title: "Food" });
   assert.deepEqual(home.config.get("focus_places"), { map_id: FOOD.id, places: 12 });
-  assert.ok(home.since().includes("> Add a place to Food"));
+  assert.ok(home.since().includes("> Search for a place to add to Food"));
   await home.leave();
 });
 
@@ -809,7 +861,7 @@ test("a map renamed from the home screen goes by its new title", async (t) => {
   await home.result("Renamed to Nippon");
   assert.deepEqual(of("updateMap"), [[MAP.id, { title: "Nippon" }]]);
   assert.equal(home.config.focus(SERVER, ME.id)?.title, "Nippon");
-  assert.ok(home.frame().includes("> Add a place to Nippon"), home.frame().join("\n"));
+  assert.ok(home.frame().includes("> Search for a place to add to Nippon"), home.frame().join("\n"));
   assert.ok(home.screen()[4]?.includes("Nippon"), home.screen().join("\n"));
   await home.leave();
 });
@@ -867,10 +919,9 @@ test("/map opens the picker on the map in focus", async (t) => {
   await home.ready();
   assert.deepEqual(home.screen(), [
     ...header("Japan Trip · 12 places"),
-    "",
     "> /map",
     "",
-    ...box("Add a place to Japan Trip"),
+    ...box(PLACEHOLDER),
   ]);
   assert.equal(home.config.focus(SERVER, ME.id)?.map_id, MAP.id);
   await home.leave();
@@ -882,12 +933,11 @@ test("an unknown command is a usage error, and the loop goes on until quit", asy
   await home.submit("/nope");
   await home.result('Unknown command "nope"');
   assert.deepEqual(home.screen().slice(7), [
-    "",
     "> /nope",
-    'Unknown command "nope"',
-    "Run: /help",
     "",
-    ...box("Add a place to Japan Trip"),
+    '  Unknown command "nope"',
+    "",
+    ...box("/help", FILL),
   ]);
   await home.submit("quit");
   await home.ended();
@@ -925,11 +975,11 @@ test("a question a command asks gets the keys, on the same screen", async (t) =>
   assert.deepEqual(of("deleteMap"), [[MAP.id, "japan-trip"]]);
   assert.deepEqual(home.screen(), [
     ...header("No map in focus"),
-    "",
     "> /map delete japan-trip --confirm japan-trip",
-    "Delete Japan Trip and its 12 places and 1 spot? yes",
-    "✦ Japan Trip deleted",
-    "No map in focus now. Run: /map use <map>",
+    "",
+    "  Delete Japan Trip and its 12 places and 1 spot? yes",
+    "  ✦ Japan Trip deleted",
+    "  No map in focus now. Run: /map use <map>",
     "",
     ...box("Press Enter to pick a map"),
   ]);
@@ -964,7 +1014,7 @@ test("a token typed at the prompt is not repeated", async (t) => {
   const home = open(t, { api });
   await home.submit(token);
   await home.until("> [hidden]");
-  await home.until(() => home.frame().includes("? for shortcuts"));
+  await home.until(() => home.frame().includes(HINT));
   assert.ok(!home.screen().join("\n").includes("S3cr3t"), home.screen().join("\n"));
   await home.submit(`/whoami ${token}`);
   await home.result('Unexpected argument "[hidden]"');
@@ -974,19 +1024,194 @@ test("a token typed at the prompt is not repeated", async (t) => {
   home.type(UP);
   await home.until("> [hidden]");
   home.type(ESC);
-  await home.until("> Add a place");
+  await home.until(() => home.frame().includes(FILL));
+  assert.deepEqual(home.frame(), box("/whoami", FILL), "the offer is still there under a recalled line");
+  await home.turnDown();
   await home.leave();
 });
 
-test("a suggested command is written the way it is typed here", async (t) => {
-  const { api } = server();
+// ---------------------------------------------------------------------------
+// The command the box offers
+// ---------------------------------------------------------------------------
+
+test("offered: the command a hint names, as a line for the box", () => {
+  for (const [hint, line] of [
+    ["Did you mean: dias help", "/help"],
+    ["Run: dias map list", "/map list"],
+    ['Try: dias search "Kyoto"', '/search "Kyoto"'],
+    ["Usage: dias map rename <map> <title>", "/map rename "],
+    ["Usage: dias map show [<map>] [--type <type>]", "/map show "],
+    ['Try: dias add spot "Blue Bottle" --at <lat,lng>', '/add spot "Blue Bottle" --at '],
+    ['Try: dias add spot "Foo [bar] <3" --at <lat,lng>', '/add spot "Foo [bar] <3" --at '],
+    ["Type /login", "/login"],
+    ["Type /map", "/map"],
+  ] as const)
+    assert.equal(offered(hint), line, hint);
+  for (const hint of [
+    "",
+    "Check your connection",
+    "Try again shortly",
+    "Did you mean: --limit",
+    "Try: --map <map>",
+    "Run: npm i -g @bialowas/dias-cli",
+    "Run: dias ",
+    "Type at least 2 characters",
+    "Then run: dias map list",
+  ])
+    assert.equal(offered(hint), null, hint);
+});
+
+test("a command an error names is offered in the box, and Right or Tab then Enter runs it", async (t) => {
+  for (const key of [RIGHT, TAB]) {
+    const home = open(t, { api: server().api });
+    await home.submit("/statsu");
+    await home.result('Unknown command "statsu"');
+    assert.deepEqual(home.screen().slice(7), [
+      "> /statsu",
+      "",
+      '  Unknown command "statsu"',
+      "",
+      ...box("/status", FILL),
+    ]);
+    assert.deepEqual(home.cursor(), ["> ".length, "/"]);
+    assert.doesNotMatch(home.text(), /Did you mean/);
+    home.type(key);
+    await home.cursorAfter("/status");
+    assert.equal(home.frame()[1], "> /status");
+    assert.ok(!home.frame().includes(FILL));
+    home.type(ENTER);
+    await home.result("Version");
+    assert.ok(home.screen().includes("> /status"));
+    assert.deepEqual(home.frame(), box(PLACEHOLDER), "the offer is over");
+    await home.leave();
+  }
+});
+
+test("an offered command with a blank stops before it, ready to type on", async (t) => {
+  const renamed = fakeMap({ title: "Nippon", ref: "@julian/nippon" });
+  const { api, of } = server({ updateMap: async () => ({ map: renamed }) });
   const home = open(t, { api });
-  await home.submit("/statsu");
-  await home.result('Unknown command "statsu"');
-  assert.match(home.since(), /Did you mean: \/status/);
   await home.submit("/map rename");
   await home.result("Missing <map>");
-  assert.match(home.since(), /Usage: \/map rename <map> <title>/);
+  assert.doesNotMatch(home.text(), /Usage:/);
+  assert.deepEqual(home.frame(), box("/map rename", FILL));
+  home.type(RIGHT);
+  await home.cursorAfter("/map rename ");
+  assert.deepEqual(home.frame(), box("/map rename"));
+  home.type("japan-trip Nippon");
+  await home.until("> /map rename japan-trip Nippon");
+  home.type(ENTER);
+  await home.result("Renamed to Nippon");
+  assert.deepEqual(of("updateMap"), [[MAP.id, { title: "Nippon" }]]);
+  await home.leave();
+});
+
+test("typing, Esc or the next line turns the offer down", async (t) => {
+  const home = open(t, { api: server({ search: NOTHING }).api });
+  const offer = async () => {
+    await home.submit("/nope");
+    await home.result('Unknown command "nope"');
+    assert.deepEqual(home.frame(), box("/help", FILL));
+  };
+  await offer();
+  home.type("k");
+  await home.until("> k");
+  assert.deepEqual(home.frame(), box("k"));
+  home.type(BACKSPACE);
+  await home.until(`> ${PLACEHOLDER}`);
+  assert.deepEqual(home.frame(), box(PLACEHOLDER));
+
+  await offer();
+  await home.turnDown();
+  assert.deepEqual(home.frame(), box(PLACEHOLDER));
+  home.type(RIGHT);
+  home.type("nara");
+  await home.until("> nara");
+  assert.deepEqual(home.frame(), box("nara"), "Right has nothing to fill in any more");
+  home.type(ENTER);
+  await home.result("No place matches");
+
+  await offer();
+  home.type(ENTER);
+  await home.until(() => home.frame().includes(HINT));
+  assert.deepEqual(home.frame(), box(PLACEHOLDER));
+  await home.leave();
+});
+
+test("signed out, the box offers /login, and it signs in", async (t) => {
+  const scene = signInScene();
+  const home = open(t, { api: server().api, ...scene });
+  await home.submit("kyoto");
+  await home.result("Not signed in");
+  home.type(RIGHT);
+  await home.cursorAfter("/login");
+  home.type(ENTER);
+  await home.until("Open this link:");
+  scene.browser.resolve();
+  await home.until("Add places to");
+  home.type(ENTER);
+  await home.result("Now adding to Japan Trip");
+  await home.leave();
+});
+
+test("with no map in focus, the box offers /map, and it opens the picker", async (t) => {
+  const home = open(t, { api: server().api, config: memoryConfig() });
+  await home.submit("/open");
+  await home.result("No map in focus");
+  assert.deepEqual(home.frame(), box("/map", FILL));
+  home.type(RIGHT);
+  await home.cursorAfter("/map");
+  home.type(ENTER);
+  await home.until("Add places to");
+  home.type(ENTER);
+  await home.result("Now adding to Japan Trip");
+  await home.leave();
+});
+
+test("a hint that names no command is printed under the message", async (t) => {
+  const { api } = server({
+    search: async () => {
+      throw new DiasError("network", "Can't reach dias.travel", { hint: "Check your connection" });
+    },
+  });
+  const home = open(t, { api, color: true });
+  await home.submit("kyoto");
+  await home.result("Can't reach dias.travel");
+  assert.deepEqual(home.screen().slice(7), [
+    "> kyoto",
+    "",
+    "  Can't reach dias.travel",
+    "  Check your connection",
+    "",
+    ...box(PLACEHOLDER),
+  ]);
+  assert.ok(home.rt.out.text().includes(`    ${createStyle(24).dim("Check your connection")}\r\n`));
+  await home.submit("/map show --limt 5");
+  await home.result('Unknown flag "--limt"');
+  assert.ok(home.screen().includes("  Did you mean: --limit"));
+  assert.deepEqual(home.frame(), box(PLACEHOLDER));
+  await home.leave();
+});
+
+// ---------------------------------------------------------------------------
+// The room a command has
+// ---------------------------------------------------------------------------
+
+test("a list of maps and the help text are laid out for the room between the margins", async (t) => {
+  const map = fakeMap({ title: "A very long map title ".repeat(6).trim() });
+  const home = open(t, { api: server({ map: async () => map, maps: async () => [map] }).api, config: focused(map) });
+  await home.submit("/map list");
+  await home.result("@julian/japan-trip");
+  const row = home.screen().find((line) => line.includes("@julian/japan-trip")) ?? "";
+  // The margin has been cut from the left already.
+  assert.equal(displayWidth(row), 80 - 2 * MARGIN, "the title is cut to the last column inside the margins");
+  await home.submit("/help");
+  await home.result("dias help agents for AI agents.");
+  const lines = home.screen();
+  assert.deepEqual(home.lines(), lines, "no line wrapped");
+  const footer = lines.slice(lines.findIndex((line) => line.includes("Run dias on its own")), -5);
+  assert.equal(footer.join(" ").replaceAll(/\s+/g, " ").trim().split(". ").length, 3, footer.join("\n"));
+  for (const line of footer) assert.ok(displayWidth(line) <= 80 - 2 * MARGIN, line);
   await home.leave();
 });
 
@@ -1007,7 +1232,7 @@ test("? shows and hides the shortcuts", async (t) => {
   await home.ready();
   home.type("?");
   await home.until("Type a place, press Enter, pick the match");
-  assert.ok(home.frame().includes("> Add a place to Japan Trip"), "the ? is not typed");
+  assert.ok(home.frame().includes(`> ${PLACEHOLDER}`), "the ? is not typed");
   home.type("?");
   await home.ready();
   assert.ok(!home.frame().join("\n").includes("pick the match"));
@@ -1018,27 +1243,219 @@ test("? shows and hides the shortcuts", async (t) => {
   home.type("a?");
   await home.until("> a?");
   home.type(ESC);
-  await home.until("> Add a place to Japan Trip");
+  await home.until(`> ${PLACEHOLDER}`);
   await home.leave();
 });
 
-test("/ lists the commands and Tab completes the first", async (t) => {
+test("the box shows the rest of the chosen command, and Right or Tab fills it in", async (t) => {
+  const home = open(t, { api: server().api });
+  await home.ready();
+  for (const key of [RIGHT, TAB]) {
+    home.type("/s");
+    await home.until("> /show");
+    assert.deepEqual(home.cursor(), ["> /s".length, "h"], "only /s is typed");
+    home.type(LEFT);
+    await home.cursorAfter("/");
+    assert.equal(home.frame()[1], "> /s", "nothing is offered in the middle of the line");
+    home.type(RIGHT);
+    await home.cursorAfter("/s");
+    assert.equal(home.frame()[1], "> /show", "Right only moved the cursor");
+    home.type(key);
+    await home.cursorAfter("/show ");
+    assert.deepEqual(home.frame(), box("/show"));
+    home.type(LEFT);
+    await home.cursorAfter("/show");
+    home.type(RIGHT);
+    await home.cursorAfter("/show ");
+    home.type(ESC);
+    await home.until(`> ${PLACEHOLDER}`);
+  }
+  home.type("/s");
+  await home.until("> /show");
+  home.type(DOWN);
+  await home.until(() => chosenRows(home.frame())[0] !== "/show");
+  assert.equal(home.frame()[1], `> ${chosenRows(home.frame())[0]}`, "it follows the chosen row");
+  home.type(ESC);
+  await home.until(`> ${PLACEHOLDER}`);
+  await home.leave();
+});
+
+/** The marked rows of the `/` list. */
+const chosenRows = (frame: string[]) => frame.flatMap((line) => /^› (\/\S+)/.exec(line)?.[1] ?? []);
+
+test("/ lists the commands with the first chosen, and Tab completes it", async (t) => {
   const { api } = server();
   const home = open(t, { api });
   await home.ready();
   home.type("/");
   await home.until("Switch maps, or make a new one");
-  const listed = home.frame().flatMap((line) => /^ {2}(\/\S+)/.exec(line)?.[1] ?? []);
+  const listed = home.frame().flatMap((line) => /^[› ] (\/\S+)/.exec(line)?.[1] ?? []);
   assert.deepEqual(listed.slice(0, 3), ["/map", "/show", "/open"]);
   assert.ok(!listed.includes("/login"), "already signed in");
+  assert.deepEqual(chosenRows(home.frame()), ["/map"]);
   home.type("\t");
-  await home.until("> /map ");
+  await home.until(() => home.cursor()?.[0] === "> /map ".length);
+  assert.deepEqual(home.frame(), box("/map"));
   home.type(ESC);
-  await home.until("> Add a place to Japan Trip");
+  await home.until(`> ${PLACEHOLDER}`);
   home.type("/zzz");
   await home.until("No command starts with that");
   home.type(ESC);
   await home.ready();
+  await home.leave();
+});
+
+test("Down then Enter runs the second command of the / list", async (t) => {
+  const { api, of } = server({ items: async () => ({ items: [], next_cursor: null }) });
+  const home = open(t, { api });
+  await home.ready();
+  home.type("/");
+  await home.until("› /map");
+  home.type(DOWN);
+  await home.until("› /show");
+  assert.deepEqual(chosenRows(home.frame()), ["/show"]);
+  assert.equal(home.frame()[1], "> /show");
+  assert.deepEqual(home.cursor(), ["> /".length, "s"], "the line itself does not change");
+  home.type(ENTER);
+  await home.result("No places yet");
+  assert.ok(home.screen().includes("> /show"));
+  assert.deepEqual(of("items"), [[MAP.id, {}]]);
+  await home.leave();
+});
+
+test("the / list wraps around at both ends, and shows 8 rows that follow the chosen one", async (t) => {
+  const known = new Set(HOME_COMMANDS.map((command) => command.name));
+  const names = COMMANDS.filter((def) => !def.hidden && def.path.length === 1).map((def) => def.path[0] ?? "");
+  const last = names.filter((name) => !known.has(name)).at(-1) ?? "";
+  const home = open(t, { api: server().api });
+  await home.ready();
+  home.type("/");
+  await home.until("› /map");
+  assert.equal(home.frame().length, 3 + 8);
+  home.type(UP);
+  await home.until(`› /${last}`);
+  assert.deepEqual(chosenRows(home.frame()), [`/${last}`]);
+  assert.equal(home.frame().length, 3 + 8);
+  assert.ok(home.frame().at(-1)?.startsWith(`› /${last}`), "the list has scrolled to its end");
+  home.type(DOWN);
+  await home.until("› /map");
+  assert.deepEqual(chosenRows(home.frame()), ["/map"]);
+  home.type(ESC);
+  await home.ready();
+  await home.leave();
+});
+
+test("typing on starts the / list over: on its first row, or on the command it names", async (t) => {
+  const sho: CommandDef = {
+    path: ["sho"],
+    summary: "A shorter name",
+    auth: false,
+    run: async () => ({ data: {}, message: "Ran sho" }),
+  };
+  const home = open(t, { api: server().api, commands: [...COMMANDS, sho] });
+  await home.ready();
+  home.type("/");
+  await home.until("› /map");
+  home.type(`${DOWN}${DOWN}`);
+  await home.until("› /open");
+  home.type("s");
+  await home.until("› /show");
+  assert.deepEqual(chosenRows(home.frame()), ["/show"]);
+  home.type("ho");
+  await home.until("› /sho ");
+  assert.deepEqual(home.frame().slice(3), ["  /show   List the places on this map", "› /sho    A shorter name"]);
+  home.type(ENTER);
+  await home.result("Ran sho");
+  await home.leave();
+});
+
+test("Tab completes the chosen row of the / list, and the space after it ends the list", async (t) => {
+  const { api, of } = server({ items: async () => ({ items: [], next_cursor: null }) });
+  const home = open(t, { api });
+  await home.ready();
+  home.type("/");
+  await home.until("› /map");
+  home.type(DOWN);
+  await home.until("› /show");
+  home.type("\t");
+  await home.until(() => home.cursor()?.[0] === "> /show ".length);
+  assert.deepEqual(home.frame(), box("/show"));
+  home.type("--limit 5");
+  await home.until("> /show --limit 5");
+  home.type(ENTER);
+  await home.result("No places yet");
+  assert.deepEqual(of("items"), [[MAP.id, { limit: 5 }]]);
+  await home.leave();
+});
+
+test("Up and Down walk the history, but not while the / list is up", async (t) => {
+  const { api } = server({ search: NOTHING, items: async () => ({ items: [], next_cursor: null }) });
+  const home = open(t, { api });
+  await home.submit("nara");
+  await home.result("No place matches");
+  await home.submit("/show --limit 5");
+  await home.result("No places yet");
+  home.type(UP);
+  await home.until("> /show --limit 5");
+  home.type(UP);
+  await home.until("> nara");
+  home.type(DOWN);
+  await home.until("> /show --limit 5");
+  home.type(DOWN);
+  await home.until(`> ${PLACEHOLDER}`);
+  home.type("/");
+  await home.until("› /map");
+  home.type(UP);
+  await home.until("› /");
+  assert.deepEqual(home.cursor()?.[0], "> /".length, "the last line is not brought back");
+  assert.equal(home.frame()[1], `> ${chosenRows(home.frame())[0]}`);
+  home.type(ESC);
+  await home.ready();
+  await home.leave();
+});
+
+test("a bare command brought back from the history does not capture the arrows", async (t) => {
+  const home = open(t, { api: server({ search: NOTHING }).api });
+  await home.submit("nara");
+  await home.result("No place matches");
+  await home.submit("/status");
+  await home.result("Version");
+  await home.submit("/whoami");
+  await home.result("@julian");
+  home.type(UP);
+  await home.until("> /whoami");
+  home.type(UP);
+  await home.until("> /status");
+  home.type(UP);
+  await home.until("> nara");
+  home.type(DOWN);
+  await home.until("> /status");
+  home.type(DOWN);
+  await home.until("> /whoami");
+  home.type(DOWN);
+  await home.until(`> ${PLACEHOLDER}`);
+  home.type(UP);
+  await home.until("> /whoami");
+  home.type(ENTER);
+  await home.result("@julian");
+  await home.leave();
+});
+
+// `at` in the prompt of src/ui/interactive.ts stays on the recalled line when that line is cleared or edited.
+test("a command typed after a recalled line was cleared has the arrows again", async (t) => {
+  const home = open(t, { api: server({ search: NOTHING }).api });
+  await home.submit("nara");
+  await home.result("No place matches");
+  home.type(UP);
+  await home.until("> nara");
+  home.type(ESC);
+  await home.until(`> ${PLACEHOLDER}`);
+  home.type("/");
+  await home.until("› /map");
+  home.type(DOWN);
+  await home.until("› /show");
+  home.type(ESC);
+  await home.until(`> ${PLACEHOLDER}`);
   await home.leave();
 });
 
@@ -1049,12 +1466,13 @@ test("Up brings back the last line, Down what was being typed", async (t) => {
   await home.result("No place matches");
   home.type("dra");
   await home.until("> dra");
+  assert.deepEqual(home.cursor(), ["> dra".length, " "]);
   home.type(UP);
   await home.until("> nara");
   home.type(DOWN);
   await home.until("> dra");
   home.type(ESC);
-  await home.until("> Add a place");
+  await home.until("> Search for a place");
   await home.leave();
 });
 
@@ -1066,7 +1484,7 @@ test("Ctrl-C clears the line, then leaves", async (t) => {
   await home.until("> kyoto");
   home.type(CTRL_C);
   await home.until("Ctrl-C again to leave");
-  assert.ok(home.frame().includes("> Add a place to Japan Trip"));
+  assert.ok(home.frame().includes(`> ${PLACEHOLDER}`));
   home.type(CTRL_C);
   await home.ended();
 });
@@ -1115,6 +1533,26 @@ test("text written by strangers never reaches the terminal raw", async (t) => {
   assert.doesNotMatch(raw, /[^\r]\n/, "every line break is the screen's own");
 });
 
+test("orange is only on the waiting star and on the chosen row of a list", async (t) => {
+  const home = open(t, { api: server().api, color: true });
+  await home.submit("kyoto");
+  await home.until("Enter to add");
+  home.type(ENTER);
+  await home.result("Kyoto added to Japan Trip");
+  home.type("/");
+  await home.until("› /map");
+  home.type(ESC);
+  await home.ready();
+  await home.leave();
+  const raw = home.rt.out.text();
+  // eslint-disable-next-line no-control-regex
+  const orange = [...raw.matchAll(/\u001b\[38;2;255;79;0m(?:\u001b\[1m)?([^\u001b]*)/g)].map((match) => match[1]?.trim());
+  // How far the star gets through its pulse depends on the time.
+  const seen = new Set(orange.map((text) => (text && "✧✦·".includes(text) ? "pulse" : text)));
+  assert.deepEqual([...seen], ["pulse", "›", "Kyoto", "/map"]);
+  assert.ok(raw.includes("  ✦ Kyoto added to Japan Trip\r\n"), "a result has no colour");
+});
+
 // A frame that scrolls can't be repainted: its first lines are out of the cursor's reach.
 for (const [columns, rows] of [
   [80, 24],
@@ -1125,18 +1563,28 @@ for (const [columns, rows] of [
   test(`no frame is larger than a ${columns} by ${rows} window`, async (t) => {
     const { api } = server();
     const home = open(t, { api, columns, rows });
-    await home.ready();
+    // The narrowest window cuts the end of the hint.
+    const hint = "? for shortc";
+    await home.until(hint);
     home.type("/");
-    await home.until("  /map");
+    await home.until("› /map");
+    home.type(UP);
+    await home.until("› /");
     home.type(ESC);
-    await home.ready();
+    await home.until(hint);
     home.type("?");
     await home.until("  Kyoto");
     home.type(ESC);
-    await home.ready();
+    await home.until(hint);
+    await home.submit("kyoto", hint);
+    await home.until("› Kyoto");
+    home.type(ESC);
+    await home.until("Nothing added");
+    await home.until(hint);
     await home.leave();
     for (const frame of frames(home.rt.out.text())) {
-      assert.ok(frame.length <= rows, `${frame.length} lines in ${rows} rows:\n${frame.join("\n")}`);
-      for (const line of frame) assert.ok(displayWidth(line) <= columns, line);
+      // The cursor rests on a line of its own under the frame.
+      assert.ok(frame.length < rows, `${frame.length} lines in ${rows} rows:\n${frame.join("\n")}`);
+      for (const line of frame) assert.ok(displayWidth(line) <= columns - MARGIN, line);
     }
   });

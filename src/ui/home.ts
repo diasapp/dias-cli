@@ -1,7 +1,11 @@
 // What the home screen looks like: the header (mark, name, account, map) and
 // the input box. Pure functions of their input, so every width can be tested.
+//
+// Everything on the home screen keeps to two columns: markers (the prompt's `>`,
+// a list's `›`, a star) sit in the first, and all text starts at the third.
 import type { Style } from "../core/types.ts";
 import { MARK_WIDTH, markLines } from "./mark.ts";
+import { withCursor } from "./screen.ts";
 
 export interface HomeInfo {
   version: string;
@@ -12,13 +16,15 @@ export interface HomeInfo {
   map: { title: string; detail: string | null } | null;
 }
 
-/** Under this the mark sits above the text; under `TEXT_ONLY` it is left out. */
-const SIDE_BY_SIDE = 60;
-const TEXT_ONLY = 40;
+/** Text that belongs under a marker: it starts where the text after `> ` does. */
+export const INDENT = "  ";
+
+/** Under this many columns the mark is left out. */
+const TEXT_ONLY = 34;
 const GAP = 3;
 
 function textLines(style: Style, info: HomeInfo): [string, string, string] {
-  const name = style.accent(style.bold(`dias cli ${info.version}`));
+  const name = style.bold(`dias cli ${info.version}`);
   if (!info.signedIn) return [name, "Not signed in", style.dim("Add places to your Dias maps")];
   const account = info.username === null ? style.dim("…") : `@${style.clean(info.username)}`;
   const map = info.map
@@ -27,21 +33,18 @@ function textLines(style: Style, info: HomeInfo): [string, string, string] {
   return [name, account, style.dim(map)];
 }
 
-/** The header, without the blank line that follows it. */
+/** The header: the mark with the text beside its middle rows, then an empty line. */
 export function headerLines(style: Style, columns: number, info: HomeInfo): string[] {
   const text = textLines(style, info);
-  if (columns < TEXT_ONLY) return text.map((line) => style.truncate(line, columns));
-  // Without colour the shape still draws, in the terminal's own text colour.
-  const mark = markLines().map((line) => ` ${style.accent(line)}`);
-  if (columns < SIDE_BY_SIDE) return [...mark, "", ...text.map((line) => ` ${style.truncate(line, columns - 1)}`)];
-
-  const left = 1 + MARK_WIDTH + GAP;
-  // Three lines of text beside the taller mark: they sit around its middle.
+  if (columns < TEXT_ONLY) return [...text.map((line) => style.truncate(line, columns)), ""];
+  const mark = markLines().map((row) => row.trimEnd());
+  const left = MARK_WIDTH + GAP;
   const first = Math.floor((mark.length - text.length) / 2);
-  return mark.map((row, index) => {
+  const rows = mark.map((row, index) => {
     const line = text[index - first];
     return line === undefined ? row : style.padEnd(row, left) + style.truncate(line, columns - left);
   });
+  return [...rows, ""];
 }
 
 export function rule(style: Style, columns: number): string {
@@ -52,20 +55,42 @@ export interface BoxInput {
   /** The visible part of the typed text. */
   visible: string;
   cursorCol: number;
-  /** Shown dim while nothing is typed. */
-  placeholder: string;
-  /** Lines under the box: a hint, a list of commands, a note. */
+  /**
+   * Dim text after what is typed: what to type when the line is empty, a command the
+   * box offers, the rest of a command being typed. Shown only with the cursor at the end.
+   */
+  ghost: string;
+  /** Lines under the box, each already laid out: a hint, a list of commands, a note. */
   below: string[];
 }
 
-/** The input box and the cursor's place in it, counted from the box's first line. */
-export function boxLines(style: Style, columns: number, input: BoxInput): { lines: string[]; cursor: { row: number; col: number } } {
-  const prompt = `${style.accent(style.bold(">"))} `;
-  const text = input.visible === "" ? style.dim(style.truncate(input.placeholder, columns - 2)) : input.visible;
-  return {
-    lines: [rule(style, columns), prompt + text, rule(style, columns), ...input.below],
-    cursor: { row: 1, col: 2 + input.cursorCol },
-  };
+/** The input box, its cursor drawn in the text. */
+export function boxLines(style: Style, columns: number, input: BoxInput): string[] {
+  const typed = style.width(input.visible);
+  const room = columns - 2 - typed;
+  const text =
+    input.ghost !== "" && input.cursorCol >= typed && room > 1
+      ? input.visible + withCursor(style.truncate(input.ghost, room), 0, style.dim)
+      : withCursor(input.visible, input.cursorCol);
+  return [rule(style, columns), `> ${text}`, rule(style, columns), ...input.below];
+}
+
+export interface MenuRow {
+  name: string;
+  summary: string;
+}
+
+/** The commands a typed `/` matches, the chosen one marked and in orange. At most `room` rows, which follow the chosen one. */
+export function menuLines(style: Style, rows: MenuRow[], chosen: number, room: number): string[] {
+  const size = Math.max(1, Math.min(rows.length, room));
+  const top = Math.min(Math.max(0, chosen - size + 1), Math.max(0, rows.length - size));
+  const names = rows.map((row) => `/${row.name}`);
+  const width = Math.max(0, ...names.map((name) => style.width(name)));
+  return rows.slice(top, top + size).map((row, index) => {
+    const on = top + index === chosen;
+    const name = style.padEnd(names[top + index] ?? "", width);
+    return `${on ? style.accent("›") : " "} ${on ? style.accent(name) : name}   ${style.dim(row.summary)}`;
+  });
 }
 
 export const HOME_COMMANDS: readonly { name: string; summary: string; when?: "in" | "out" }[] = [
@@ -81,11 +106,13 @@ export const HOME_COMMANDS: readonly { name: string; summary: string; when?: "in
 export function shortcutLines(style: Style): string[] {
   const rows = [
     ["Kyoto", "Type a place, press Enter, pick the match"],
+    ["/", "See the commands, ↑↓ to pick one"],
+    ["→", "Fill in what the box offers in grey"],
     ["/map", "Switch maps, or make a new one"],
     ["/show", "List the places on this map"],
     ["/open", "Open this map in your browser"],
     ["/help", "Every command, and each works here: /map list"],
     ["Esc", "Clear the line, or leave when it is empty"],
   ];
-  return style.table(rows.map(([key, what]) => [`  ${key ?? ""}`, style.dim(what ?? "")]));
+  return style.table(rows.map(([key, what]) => [`${INDENT}${key ?? ""}`, style.dim(what ?? "")]));
 }

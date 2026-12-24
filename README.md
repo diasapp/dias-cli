@@ -30,18 +30,16 @@ npm link
 Run `dias`. It opens the home screen:
 
 ```text
-       █
-    ▄  █  ▄
-     ▀▄█▄▀       dias cli 0.1.0
- ▀▀▀▀▀███▀▀▀▀▀   @maya
-    ▄▀ █ ▀▄      Japan Trip · 12 places
-       █
-       ▀
+    █
+  ▀▄█▄▀     dias cli 0.1.0
+▀▀▀███▀▀▀   @maya
+  ▀ █ ▀     Japan Trip · 12 places
+    ▀
 
-────────────────────────────────────────────────────────────────
-> Add a place to Japan Trip
-────────────────────────────────────────────────────────────────
-? for shortcuts
+──────────────────────────────────────────────────────────────
+> Search for a place to add to Japan Trip
+──────────────────────────────────────────────────────────────
+  ? for shortcuts
 ```
 
 1. Press Enter to sign in. Your browser opens, and you approve this computer.
@@ -49,7 +47,8 @@ Run `dias`. It opens the home screen:
 3. Type a place, press Enter and pick the match. It is on your map.
 
 `/map` switches maps, `/show` lists the places on this one, and `/open` opens it in your browser.
-Every command below also works there with a slash, such as `/map list`. Esc leaves.
+Every command below also works there with a slash, such as `/map list`: type `/` and pick one with
+the arrow keys. When the box shows a command in grey, the right arrow fills it in. Esc leaves.
 
 ## The same from the shell
 

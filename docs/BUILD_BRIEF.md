@@ -218,13 +218,16 @@ Facts that bite:
 
 ### Look of text output
 
-The CLI has one accent, international orange, and one glyph, the star `✦`.
+The CLI is white and grey, with one glyph, the star `✦`, and one accent, international
+orange. Orange is for two things only: the chosen row of a list, and the pulse while
+something loads.
 
-- A success is one line: `style.ok("Kyoto added to Japan Trip")` renders `✦ Kyoto added to Japan Trip`.
+- A success is one line: `style.ok("Kyoto added to Japan Trip")` renders `✦ Kyoto added to Japan Trip`,
+  the star in the text colour.
 - A list is a `style.table(rows)`: the main column in the default colour, everything
   secondary `style.dim(…)`. No boxes, no rules, no headers unless a column would be unclear,
   no emoji, no colours other than `accent` and `dim`.
-- In `map list` the focused map's row starts with `style.accent("✦")`; other rows start with
+- In `map list` the focused map's row starts with `✦`; other rows start with
   a space, so titles line up.
 - Refs and ids are `dim`. Counts read as words: `12 places`, `1 place`, `3 spots`.
 - Truncate long names with `style.truncate` to fit `rt.stdout.columns` (80 when unknown).

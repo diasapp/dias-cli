@@ -10,7 +10,7 @@ import { DiasError, isDiasError } from "../core/errors.ts";
 import type { CommandContext, FocusedMap, Identity, Output, PickOption, Prompter } from "../core/types.ts";
 import { hideSecrets } from "../output/mode.ts";
 import { openBrowser } from "../runtime/oauth.ts";
-import { boxLines, headerLines, HOME_COMMANDS, shortcutLines, type HomeInfo } from "./home.ts";
+import { boxLines, headerLines, HOME_COMMANDS, INDENT, menuLines, shortcutLines, type HomeInfo, type MenuRow } from "./home.ts";
 import { LineBuffer, splitWords } from "./line.ts";
 import { secretLabel } from "./prompt.ts";
 import { Screen } from "./screen.ts";
@@ -27,7 +27,10 @@ interface State {
 }
 
 const SEARCH_RESULTS = 8;
-const SUGGESTIONS = 6;
+/** The most commands the `/` list shows at once. */
+const MENU_ROWS = 8;
+/** The empty columns on both sides of the home screen. */
+const MARGIN = 2;
 /** Config key: how many places the map in focus had when dias last saw it. */
 const PLACES_KEY = "focus_places";
 const QUIT_WORDS = new Set(["quit", "exit", "/quit", "/exit", "/q"]);
@@ -37,14 +40,35 @@ function inHome(text: string): string {
   return text.replace(/\b(Run|Try|More|Next|Usage|Did you mean): dias /g, "$1: /");
 }
 
+/**
+ * The command a hint names, as a line for the box: `Did you mean: dias help` is `/help`.
+ * A hint with a blank to fill (`--at <lat,lng>`) stops before it. Null = the hint names no command.
+ */
+export function offered(hint: string): string | null {
+  const named = /^(?:Run|Try|Usage|Did you mean): dias (\S.*)$/.exec(hint) ?? /^Type \/(\S.*)$/.exec(hint);
+  if (!named) return null;
+  const line = named[1] ?? "";
+  // A blank starts a word outside quotes: a `<` or `[` inside a quoted name is part of the name.
+  let quoted = false;
+  let blank = -1;
+  for (let index = 0; index < line.length && blank === -1; index += 1) {
+    const char = line[index];
+    if (char === '"') quoted = !quoted;
+    else if (!quoted && (char === "<" || char === "[") && (index === 0 || line[index - 1] === " ")) blank = index;
+  }
+  return `/${blank === -1 ? line : line.slice(0, blank)}`;
+}
+
 export async function runInteractive(ctx: CommandContext): Promise<number> {
   const { rt, session, api, config } = ctx;
   const style = ctx.out.style;
   const term = terminalFor(rt);
-  const screen = new Screen(term);
+  const screen = new Screen(term, { margin: MARGIN });
   const state: State = { signedIn: false, identity: null, focus: null, map: null, history: [] };
   /** Redraws the prompt while it is up. */
   let redraw: (() => void) | null = null;
+  /** A command line the box offers in grey after an error named it: Right or Tab fills it in. */
+  let offer: string | null = null;
 
   // The header is printed before anything is fetched, so the number of places
   // on the map in focus comes from the last time dias saw it.
@@ -73,10 +97,14 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
 
   const title = () => style.clean(state.map?.title ?? state.focus?.title ?? "");
 
-  const say = (lines: string[]) => screen.commit(lines);
+  /** Lines that stay, as text: under the marker column. */
+  const say = (lines: string[]) =>
+    screen.commit(lines.flatMap((line) => line.split(/\r?\n/)).map((line) => (line === "" ? "" : INDENT + line)));
+  /** A line that stays with a star in the marker column: something was done. */
+  const done = (text: string) => screen.commit([style.ok(text)]);
   /** One empty line between one turn and the next, never two. */
   const gap = () => {
-    if (!screen.endsBlank) say([""]);
+    if (!screen.endsBlank) screen.commit([""]);
   };
 
   // -------------------------------------------------------------------------
@@ -92,16 +120,17 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
 
   const headerKey = () => JSON.stringify(info());
   const accountKey = () => `${state.signedIn}:${state.identity?.id ?? ""}`;
-  const header = () => [...headerLines(style, term.columns(), info()), ""];
+  const header = () => headerLines(style, screen.columns(), info());
 
   const printHeader = () => {
+    gap();
     // --debug writes past the screen, so what is above can't be found again.
     if (!ctx.globals.debug) screen.mark();
     const lines = header();
     headerCount = lines.length;
     shown = headerKey();
     shownAccount = accountKey();
-    say(lines);
+    screen.commit(lines);
   };
 
   /** Brings the header up to date: where it stands while it is on screen, as a new one when the account changed. */
@@ -195,7 +224,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   // The prompt
   // -------------------------------------------------------------------------
 
-  const suggestions = (word: string): { name: string; summary: string }[] => {
+  const suggestions = (word: string): MenuRow[] => {
     const home = HOME_COMMANDS.filter((command) => !command.when || (command.when === "in") === state.signedIn);
     const seen = new Set([...HOME_COMMANDS.map((command) => command.name)]);
     const rest = ctx.commands
@@ -209,35 +238,78 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     const buffer = new LineBuffer(300);
     let note: string | null = null;
     let help = false;
+    /** The row of the `/` list that Enter runs. */
+    let chosen = 0;
     let at = state.history.length;
     let draft = "";
 
     const placeholder = () => {
       if (!state.signedIn) return "Press Enter to sign in";
       if (!state.focus) return "Press Enter to pick a map";
-      return `Add a place to ${title()}`;
+      return `Search for a place to add to ${title()}`;
+    };
+
+    /** What Right or Tab would make of the line: the offered command, or the chosen row of the `/` list. Null = nothing. */
+    const filled = (): string | null => {
+      if (buffer.text === "") return offer;
+      if (buffer.cursor < buffer.text.length) return null;
+      const pick = menu()?.[chosen];
+      if (!pick) return null;
+      const whole = `/${pick.name}`;
+      // Typed capitals stay as typed until the line is filled in.
+      return whole.length > buffer.text.length ? whole : null;
+    };
+
+    /** The grey text after what is typed. */
+    const ghost = (): string => {
+      const whole = filled();
+      if (whole !== null) return whole.slice(buffer.text.length);
+      return buffer.text === "" ? placeholder() : "";
+    };
+
+    const fill = (): boolean => {
+      const whole = filled();
+      if (whole === null) return false;
+      // An offered line is ready to run or to finish; a command word gets the space its arguments follow.
+      buffer.set(buffer.text === "" ? whole : `${whole} `);
+      offer = null;
+      note = null;
+      chosen = 0;
+      return true;
     };
 
     /** The command word being typed, when the line is still only that. */
     const commandWord = () => (/^\/\S*$/.test(buffer.text) ? buffer.text.slice(1) : null);
 
-    const below = (): string[] => {
+    /** The commands the typed word matches. Null = the line is not a command word. */
+    const menu = (): MenuRow[] | null => {
       const word = commandWord();
-      if (word !== null) {
-        const matches = suggestions(word).slice(0, SUGGESTIONS);
-        if (matches.length === 0) return [style.dim("  No command starts with that")];
-        return style.table(matches.map((command) => [`  /${command.name}`, style.dim(command.summary)]));
+      return word === null ? null : suggestions(word);
+    };
+
+    /** A changed word starts the list over: on the command it names, or on the first. */
+    const resetChosen = () => {
+      const word = commandWord();
+      chosen = word === null ? 0 : Math.max(0, suggestions(word).findIndex((command) => command.name === word.toLowerCase()));
+    };
+
+    const below = (room: number): string[] => {
+      const matches = menu();
+      if (matches !== null) {
+        if (matches.length === 0) return [INDENT + style.dim("No command starts with that")];
+        return menuLines(style, matches, chosen, Math.min(MENU_ROWS, room));
       }
-      if (help) return shortcutLines(style);
-      return [style.dim(note ?? "? for shortcuts")];
+      if (help) return shortcutLines(style).slice(0, room);
+      const hint = buffer.text === "" && offer !== null ? "→ to fill it in" : "? for shortcuts";
+      return [INDENT + style.dim(note ?? hint)].slice(0, room);
     };
 
     const draw = () => {
-      const columns = term.columns();
+      const columns = screen.columns();
       const { visible, cursorCol } = buffer.view(columns - 3);
       // A frame taller than the window scrolls and can't be repainted from its top.
-      const under = below().slice(0, Math.max(0, term.rows() - 3));
-      screen.render(boxLines(style, columns, { visible, cursorCol, placeholder: placeholder(), below: under }));
+      const under = below(Math.max(0, term.rows() - 4));
+      screen.render({ lines: boxLines(style, columns, { visible, cursorCol, ghost: ghost(), below: under }) });
     };
 
     return new Promise((resolve) => {
@@ -252,42 +324,54 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
         const empty = buffer.text === "";
         switch (key.name) {
           case "enter": {
-            let text = buffer.text.trim();
-            const word = commandWord();
-            if (word !== null) {
-              // `/sh` and Enter runs `/show`.
-              const matches = suggestions(word);
-              const first = matches[0];
-              if (first && !matches.some((command) => command.name === word)) text = `/${first.name}`;
-            }
-            return finish(text);
+            // `/sh` and Enter runs `/show`: the chosen row of the list.
+            const pick = menu()?.[chosen];
+            return finish(pick ? `/${pick.name}` : buffer.text.trim());
           }
           case "tab": {
-            const word = commandWord();
-            const first = word === null ? undefined : suggestions(word)[0];
-            if (first) buffer.set(`/${first.name} `);
+            if (fill()) return draw();
+            const pick = menu()?.[chosen];
+            if (pick) buffer.set(`/${pick.name} `);
+            chosen = 0;
             return draw();
           }
+          case "right":
+            if (fill()) return draw();
+            if (buffer.edit(key)) draw();
+            return;
           case "escape":
             if (!empty) buffer.set("");
+            else if (offer !== null) offer = null;
             else if (help) help = false;
             else return finish(null);
             note = null;
+            chosen = 0;
+            at = state.history.length;
             return draw();
           case "ctrl-c":
             if (empty) return finish(null);
             buffer.set("");
             note = "Ctrl-C again to leave";
+            chosen = 0;
+            at = state.history.length;
             return draw();
           case "ctrl-d":
             if (empty) return finish(null);
             return;
           case "up":
           case "down": {
+            // In the `/` list the arrows move through the commands, unless the line came from the history.
+            const matches = at === state.history.length ? menu() : null;
+            if (matches !== null) {
+              if (matches.length === 0) return;
+              chosen = (chosen + (key.name === "up" ? -1 : 1) + matches.length) % matches.length;
+              return draw();
+            }
             if (state.history.length === 0) return;
             if (at === state.history.length) draft = buffer.text;
             at = Math.min(state.history.length, Math.max(0, at + (key.name === "up" ? -1 : 1)));
             buffer.set(at === state.history.length ? draft : (state.history[at] ?? ""));
+            resetChosen();
             return draw();
           }
           default:
@@ -298,6 +382,13 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
             if (buffer.edit(key)) {
               note = null;
               help = false;
+              // Typing something else turns the offer down.
+              if (buffer.text !== "") offer = null;
+              // A recalled line that is changed is a typed line again.
+              if (key.name === "char" || key.name === "paste" || key.name === "backspace" || key.name === "delete") {
+                at = state.history.length;
+              }
+              resetChosen();
               draw();
             }
         }
@@ -367,9 +458,14 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     }
     if (!def) return;
     if (def.auth) needSignIn();
-    // A context of its own: the command's `--map` and `--yes` end with it.
+    // A context of its own: the command's `--map` and `--yes` end with it. Its lines
+    // are printed inside the margin and the marker column, so it has that much less room.
+    const stdout: typeof rt.stdout = Object.create(rt.stdout, {
+      columns: { get: () => screen.columns() - INDENT.length },
+    });
     const child: CommandContext = {
       ...ctx,
+      rt: { ...rt, stdout },
       out: through.out ?? ctx.out,
       prompter: through.prompter ?? homePrompter,
       globals: { ...ctx.globals, map: parsed.globals.map, yes: parsed.globals.yes },
@@ -406,7 +502,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
       map = (await status("Making the map…", api.createMap({ title: name }))).map;
     }
     setFocus(me, map);
-    say([style.ok(`Now adding to ${style.clean(map.title)}`)]);
+    done(`Now adding to ${style.clean(map.title)}`);
   };
 
   const signIn = async () => {
@@ -414,7 +510,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     let link: string[] = [];
     const pasted: { lines: [number, number] | null } = { lines: null };
     const showLink = () => {
-      if (link.length > 0) screen.render({ lines: link, wrap: true });
+      if (link.length > 0) screen.render({ lines: link.map((line) => (line === "" ? "" : INDENT + line)), wrap: true });
     };
     const out: Output = {
       ...ctx.out,
@@ -430,7 +526,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
         const lines = link;
         link = [];
         const at = screen.marked;
-        if (lines.length > 0) say(lines);
+        if (lines.length > 0) say([...lines, ""]);
         const value = await homePrompter.input(label);
         const end = screen.marked;
         if (at !== null && end !== null) pasted.lines = [at, end];
@@ -438,9 +534,9 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
       },
     };
     const offResize = term.onResize(showLink);
-    let done: Awaited<ReturnType<typeof run>>;
+    let signedIn: Awaited<ReturnType<typeof run>>;
     try {
-      done = await run(["login"], { out, prompter });
+      signedIn = await run(["login"], { out, prompter });
     } finally {
       offResize();
       link = [];
@@ -448,11 +544,11 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     }
     const to = screen.marked;
     await loadLocal();
-    if (!done || !state.signedIn) return;
+    if (!signedIn || !state.signedIn) return;
     // The old header has scrolled away: a new one, which the map picked next fills in.
     if (to === null) printHeader();
     else transcript = pasted.lines;
-    say([style.ok(style.clean(done.result.message))]);
+    done(style.clean(signedIn.result.message));
     // Before the map list: a long one would push the header and the link out of reach.
     syncHeader();
     if (!state.focus) await chooseMap();
@@ -463,7 +559,8 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     if (!state.focus) throw new DiasError("no_focused_map", "No map in focus");
     const map = state.map ?? (await status("Opening…", api.map(state.focus.map_id)));
     openBrowser(rt, map.url);
-    say([style.ok(`Opened ${style.clean(map.title)}`), style.dim(style.clean(map.url))]);
+    done(`Opened ${style.clean(map.title)}`);
+    say([style.dim(style.clean(map.url))]);
   };
 
   const command = async (line: string) => {
@@ -479,8 +576,8 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     // The terminal is the home screen's: a command reading stdin would wait on it for ever.
     if (words.includes("-")) throw new DiasError("usage", "There is no stdin to read in here", { hint: "Use --file <file>" });
     try {
-      const done = await run(words);
-      if (done) print(done.result.lines ?? [style.clean(done.result.message)]);
+      const ran = await run(words);
+      if (ran) print(ran.result.lines ?? [style.clean(ran.result.message)]);
     } finally {
       // The command may have renamed, switched or removed the map: ask again.
       mapChanges += 1;
@@ -538,7 +635,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
       mapChanges += 1;
       state.map = { ...map, counts: { ...map.counts, items: map.counts.items + 1 } };
       rememberPlaces(state.map);
-      return say([style.ok(`${name} added to ${on}`)]);
+      return done(`${name} added to ${on}`);
     }
     if (item?.status === "already_on_map") return say([`${name} is already on ${on}`]);
     if (item?.status === "not_found") return say([`Dias can't find ${name} any more`]);
@@ -557,7 +654,8 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
       // A token typed here by mistake is not repeated, on screen or in the history.
       const typed = hideSecrets(text);
       state.history.push(typed);
-      say([style.dim(">") + " " + style.clean(typed)]);
+      // What was typed, then room before what it leads to.
+      screen.commit([style.dim(">") + " " + style.clean(typed), ""]);
       if (text.startsWith("/")) await command(text.slice(1));
       // A token is not a place: it is not sent as a search.
       else if (typed !== text) say(["That looks like a token, so it was not searched for"]);
@@ -575,10 +673,10 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     }
     const hint =
       error.code === "not_signed_in" ? "Type /login" : error.code === "no_focused_map" ? "Type /map" : error.hint;
-    say([
-      style.clean(hideSecrets(error.message)),
-      ...(hint ? [style.dim(inHome(style.clean(hideSecrets(hint))))] : []),
-    ]);
+    const safe = hint ? style.clean(hideSecrets(hint)) : "";
+    // A hint that names a command goes into the box, ready to fill in; any other is a line of its own.
+    offer = offered(safe);
+    say([style.clean(hideSecrets(error.message)), ...(safe && offer === null ? [style.dim(inHome(safe))] : [])]);
     gap();
   };
 
@@ -604,6 +702,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     for (;;) {
       const text = await prompt();
       if (text === null) break;
+      offer = null;
       screen.clear();
       try {
         if (!(await handle(text))) break;

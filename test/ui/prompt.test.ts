@@ -114,8 +114,8 @@ describe("createPrompter", () => {
     const answer = prompter.input("Code");
     rt.in.write("dias_ac_S3cr3t\r");
     assert.equal(await answer, "dias_ac_S3cr3t");
-    for (const part of ["dias_ac", "S3cr3t"]) assert.ok(!rt.out.text().includes(part), part);
-    assert.match(text(), /Code: •+\r\n/);
+    for (const part of ["dias_ac", "S3cr3t"]) assert.ok(!rt.out.text().includes(part) && !text().includes(part), part);
+    assert.match(text(), / {2}Code: •+\r\n/);
     assertReleased();
   });
 
@@ -126,7 +126,8 @@ describe("createPrompter", () => {
     rt.in.write(`${ESC}[200~${secret}\n${ESC}[201~`);
     rt.in.write("\r");
     assert.equal(await answer, secret);
-    for (const part of [secret, "dias_pat", "S3cr3t", "Value"]) assert.ok(!rt.out.text().includes(part), part);
+    for (const part of [secret, "dias_pat", "S3cr3t", "Value"])
+      assert.ok(!rt.out.text().includes(part) && !text().includes(part), part);
     assert.match(text(), /Personal access token: •+/);
     assertReleased();
   });
