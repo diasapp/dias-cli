@@ -1,7 +1,7 @@
 {
   "name": "dias",
   "description": "Teaches Claude to use the dias command line: find places and add them to your Dias maps.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": {
     "name": "Dias"
   },

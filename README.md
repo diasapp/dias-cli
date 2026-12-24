@@ -1,6 +1,8 @@
 # @bialowas/dias-cli
 
-A command-line interface for [Dias](https://dias.travel).
+The command-line interface for [Dias](https://dias.travel), for you and your favorite agent.
+
+Use it to manage your travel maps.
 
 ## Install
 
@@ -38,7 +40,7 @@ Running `dias` with no arguments opens the home screen. Pass a command for direc
 
 ```text
     █
-  ▀▄█▄▀     dias cli 0.1.1
+  ▀▄█▄▀     dias cli 0.1.2
 ▀▀▀███▀▀▀   @maya
   ▀ █ ▀     Japan Trip · 12 places
     ▀

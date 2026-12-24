@@ -6,9 +6,8 @@ The shared brief for everyone implementing a module. Read all of it, then `src/c
 
 ## What this is
 
-`dias` is the command-line client for Dias (dias.travel), a free app to track, visualize and
-share your world on maps. A signed-in member, and the AI agents they run, search places and add
-them to a map. npm package `@bialowas/dias-cli`, command `dias`, version 0.1.0.
+`dias` is the command-line client for Dias (dias.travel), an app for travel maps. A signed-in
+member, and the AI agents they run, search places and add them to a map. npm package `@bialowas/dias-cli`, command `dias`, version 0.1.0.
 
 ## Hard rules
 

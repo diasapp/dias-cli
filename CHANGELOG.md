@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.1.1
+## 0.1.2
 
-- The README follows the usual layout for a command line: install, upgrade, authentication,
-  quick start, global flags, output and errors, and a reference for every command.
-- The package description is "A command-line interface for Dias."
+- A new README: install, upgrade, authentication, quick start, global flags, output and
+  errors, and a reference for every command.
+- A new package description.
 
-No change to any command or its output.
+No change to any command or its output. 0.1.1 was never published.
 
 ## 0.1.0
 
