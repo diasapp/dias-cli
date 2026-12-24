@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "dias",
   "version": "0.2.2",
-  "description": "Turn trip notes into a map on Dias, the free map maker for travelers and road trippers. Finds places and adds them with the dias command line.",
+  "description": "Turn trip notes into a map on Dias, the free map making tool for travelers and road trippers. Finds places and adds them with the dias command line.",
   "author": {
     "name": "Dias",
     "url": "https://dias.travel"
@@ -16,7 +16,7 @@
       "interface": {
         "displayName": "Dias",
         "shortDescription": "Turn trip notes into a map",
-        "longDescription": "Dias is a free map maker for travelers and road trippers. This plugin teaches the agent to use the dias command line: look up places by name, ask when a name fits several, and add them to your maps. It needs the dias command and a Dias account.",
+        "longDescription": "Dias is a free map making tool for travelers and road trippers. This plugin teaches the agent to use the dias command line: look up places by name, ask when a name fits several, and add them to your maps. It needs the dias command and a Dias account.",
         "developerName": "Dias",
         "category": "Productivity",
         "websiteURL": "https://dias.travel",

@@ -7,7 +7,7 @@ compatibility: Needs the dias command, a Dias account and internet access.
 
 # Using dias
 
-Dias (https://dias.travel) is a free map maker for travelers and road trippers. A place on a map is a check-in. `dias` is the command line for it: it finds places and adds them to a member's maps. It does not set dates, notes or routes.
+Dias (https://dias.travel) is a free map making tool for travelers and road trippers. A place on a map is a check-in. `dias` is the command line for it: it finds places and adds them to a member's maps. It does not set dates, notes or routes.
 
 **The one rule:** `dias` acts on the signed-in member's own maps, for real. Do what the person asked, on the map they meant, and nothing more.
 
