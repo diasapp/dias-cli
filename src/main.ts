@@ -2,7 +2,7 @@ import { versionCommand } from "./commands/account.ts";
 import { helpCommand } from "./commands/help.ts";
 import { findCommand, literalOutputFlags, parseArgv, type ParsedArgv } from "./commands/parse.ts";
 import { COMMANDS } from "./commands/registry.ts";
-import { DiasError } from "./core/errors.ts";
+import { DiasError, EXIT, isDiasError } from "./core/errors.ts";
 import type {
   CommandContext,
   CommandDef,
@@ -18,6 +18,8 @@ import { createConfigStore } from "./runtime/config.ts";
 import { createCredentialStore } from "./runtime/credentials.ts";
 import { createApiClient } from "./runtime/http.ts";
 import { createSession } from "./runtime/session.ts";
+import { newerRelease, printUpdateNotice } from "./runtime/update.ts";
+import { loggedFetch } from "./runtime/verbose.ts";
 import { runInteractive } from "./ui/interactive.ts";
 import { createPrompter } from "./ui/prompt.ts";
 
@@ -39,9 +41,11 @@ const DEFAULT_GLOBALS: GlobalFlags = {
   debug: false,
 };
 
-function createContext(rt: Runtime, out: Output, globals: GlobalFlags, options: MainOptions): CommandContext {
-  const config = createConfigStore(rt);
+function createContext(plain: Runtime, out: Output, globals: GlobalFlags, options: MainOptions): CommandContext {
+  // Read from `out` at each call: the home screen puts its own `warn` there while it is up.
   const warn = (line: string) => out.warn(line);
+  const rt = globals.verbose ? { ...plain, fetch: loggedFetch(plain, warn) } : plain;
+  const config = createConfigStore(rt);
   const session = createSession(rt, options.credentials ?? createCredentialStore(rt, config, warn), warn);
   return {
     rt,
@@ -78,13 +82,26 @@ export async function main(rt: Runtime, argv: string[], options: MainOptions = {
   const out = createOutput(rt, parsed.globals);
   const chosen = choose(parsed, out);
   const name = chosen?.command.path.join(" ") ?? "dias";
+  let update: Promise<string | null> | undefined;
+  let exit: number;
   try {
     const ctx = createContext(rt, out, parsed.globals, options);
-    if (!chosen) return await runInteractive(ctx);
-    if (chosen.command.auth && (await ctx.session.source()) === null)
-      throw new DiasError("not_signed_in", "Not signed in", { hint: "Run: dias login" });
-    return printResult(rt, out, name, await chosen.command.run(ctx, chosen.input));
+    update = newerRelease(ctx.rt, out, ctx.config);
+    exit = await run(ctx, chosen, name);
   } catch (error) {
-    return printError(rt, out, name, error);
+    exit = printError(rt, out, name, error);
+    // That message already says how to upgrade.
+    if (isDiasError(error) && error.code === "cli_outdated") return exit;
   }
+  // Last, under what the command printed. Ctrl-C leaves without it.
+  const latest = exit === EXIT.interrupted ? null : await update;
+  if (latest) printUpdateNotice(rt, out, latest);
+  return exit;
+}
+
+async function run(ctx: CommandContext, chosen: ReturnType<typeof choose>, name: string): Promise<number> {
+  if (!chosen) return runInteractive(ctx);
+  if (chosen.command.auth && (await ctx.session.source()) === null)
+    throw new DiasError("not_signed_in", "Not signed in", { hint: "Run: dias login" });
+  return printResult(ctx.rt, ctx.out, name, await chosen.command.run(ctx, chosen.input));
 }

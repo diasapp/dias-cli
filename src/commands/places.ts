@@ -144,7 +144,7 @@ async function search(ctx: CommandContext, input: CommandInput): Promise<Command
   }
   if (found.attribution) lines.push(style.dim(style.clean(found.attribution)));
 
-  return { data: { query: q, ...found }, message, lines, rows: all };
+  return { data: { query: q, ...found }, message, lines, lists: ["results", "external"] };
 }
 
 // ---------------------------------------------------------------------------
@@ -213,8 +213,9 @@ async function resolve(ctx: CommandContext, input: CommandInput): Promise<Comman
     },
     message,
     lines,
-    rows: results,
+    lists: ["results"],
     exitCode: unsent.length > 0 ? EXIT.partial : EXIT.ok,
+    partialHint: "Read data.unsent: those names were not looked up",
   };
 }
 

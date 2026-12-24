@@ -18,6 +18,7 @@ jobs:
         with:
           node-version: "26"
       - run: npm ci
+      - run: npm run contract:check
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

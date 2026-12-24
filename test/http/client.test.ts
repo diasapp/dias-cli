@@ -298,7 +298,7 @@ describe("error mapping", () => {
       status: 426,
       error: { code: "cli_outdated", minimum: "0.2.0" },
       message: "This version of dias is too old",
-      hint: "Run: npm i -g @bialowas/dias-cli",
+      hint: "Run: npm update -g @bialowas/dias-cli",
       details: { minimum: "0.2.0" },
     },
     {

@@ -86,11 +86,11 @@ test("a command runs with its context, and its exit code is kept", async () => {
   const { exit, stdout, stderr } = await dias(["map", "list", "--map", "japan"]);
   assert.equal(exit, 7);
   assert.deepEqual(envelope(stdout), {
-    ok: true,
+    ok: false,
     v: 1,
     command: "map list",
     data: { maps: [] },
-    message: "0 maps",
+    error: { code: "partial_batch", message: "0 maps", hint: "Read data.items: each item has its own status" },
   });
   assert.equal(stderr, "");
   assert.equal(seen?.globals.map, "japan");
@@ -159,4 +159,93 @@ test("status signed out succeeds", async () => {
   const { exit, stdout } = await dias(["status"]);
   assert.equal(exit, 0);
   assert.equal(envelope(stdout).data.signed_in, false);
+});
+
+test("--verbose prints one line per request on stderr, and changes nothing on stdout", async () => {
+  const meta = { ok: true, v: 1, data: { api: "v1", clients: { cli: { minimum: null }, extension: { minimum: null } } } };
+  const fetch = async () => Response.json(meta, { headers: { "x-vercel-id": "sfo1::abc-1" } });
+  const loud = await dias(["version", "--verbose"], { fetch });
+  assert.match(loud.stderr, /^GET \/api\/v1\/meta 200 \d+ ms sfo1::abc-1\n$/);
+  const quiet = await dias(["version"], { fetch });
+  assert.equal(quiet.stderr, "");
+  assert.equal(loud.stdout, quiet.stdout);
+});
+
+// ---------------------------------------------------------------------------
+// The update notice
+// ---------------------------------------------------------------------------
+
+/** GitHub names 0.2.0 the latest release; Dias answers nothing. Each case gets a config of its own. */
+function release(answer: () => Promise<Response> = async () => Response.json({ tag_name: "v0.2.0" })) {
+  const asked: string[] = [];
+  const fetch: Runtime["fetch"] = async (input) => {
+    const url = String(input);
+    if (!url.startsWith("https://api.github.com/")) throw new TypeError("offline");
+    asked.push(url);
+    return answer();
+  };
+  const configDir = mkdtempSync(join(dir, "update-"));
+  return {
+    asked,
+    run: (argv: string[], { env, ...rest }: Partial<Runtime> & { tty?: boolean } = {}) =>
+      dias(argv, { tty: true, fetch, env: { DIAS_CONFIG_DIR: configDir, ...env }, ...rest }),
+  };
+}
+
+test("a newer release is announced on stderr, once a day", async () => {
+  const { asked, run } = release();
+  const first = await run(["status"]);
+  assert.equal(first.exit, 0);
+  assert.ok(!first.stdout.includes("0.2.0"));
+  assert.equal(first.stderr, "dias 0.2.0 is out. You have 0.1.0.\nRun: npm update -g @bialowas/dias-cli\n");
+  assert.deepEqual(asked, ["https://api.github.com/repos/julianbialowas/dias-cli/releases/latest"]);
+
+  assert.equal((await run(["status"])).stderr, "");
+  assert.equal(asked.length, 1);
+
+  const tomorrow = 1_800_000_000_000 + 25 * 60 * 60_000;
+  assert.match((await run(["status"], { now: () => tomorrow })).stderr, /0\.2\.0 is out/);
+  assert.equal(asked.length, 2);
+});
+
+test("a command that fails still gets the notice, under its error", async () => {
+  const { exit, stderr } = await release().run(["refuse"]);
+  assert.equal(exit, 6);
+  assert.match(stderr, /^Too many requests.*\ndias 0\.2\.0 is out/);
+});
+
+test("nobody but a person at a terminal is asked for", async () => {
+  const cases: [string[], Partial<Runtime> & { tty?: boolean }][] = [
+    [["status"], { tty: false }],
+    [["status", "--format", "text"], { tty: false }],
+    [["status", "--json"], {}],
+    [["status", "--format", "jsonl"], {}],
+    [["status", "--format", "text"], { env: { CLAUDECODE: "1" } }],
+    [["status"], { env: { CI: "true" } }],
+    [["status"], { env: { DIAS_NO_UPDATE_NOTIFIER: "1" } }],
+  ];
+  for (const [argv, options] of cases) {
+    const { asked, run } = release();
+    assert.equal((await run(argv, options)).stderr, "", argv.join(" "));
+    assert.deepEqual(asked, []);
+  }
+});
+
+test("no notice without a newer release, and a failed check is silent and not repeated", async () => {
+  const answers: (() => Promise<Response>)[] = [
+    async () => Response.json({ tag_name: "v0.1.0" }),
+    async () => Response.json({ tag_name: "v0.2.0-beta.1" }),
+    async () => Response.json({ tag_name: "9.9.9\u001b[2J" }),
+    async () => Response.json({ message: "Not Found" }, { status: 404 }),
+    async () => new Response("<html>"),
+    async () => {
+      throw new TypeError("offline");
+    },
+  ];
+  for (const answer of answers) {
+    const { asked, run } = release(answer);
+    assert.equal((await run(["status"])).stderr, "");
+    assert.equal((await run(["status"])).stderr, "");
+    assert.equal(asked.length, 1);
+  }
 });

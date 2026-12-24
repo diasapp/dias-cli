@@ -1,9 +1,25 @@
 import { DEFAULT_SERVER } from "../core/endpoints.ts";
-import { DiasError } from "../core/errors.ts";
+import { DiasError, isDiasError } from "../core/errors.ts";
 import type { CommandContext, CommandDef, CommandInput, CommandResult, Identity } from "../core/types.ts";
+import { installChannel, upgradeHint } from "../runtime/channel.ts";
+import { isOlder } from "../runtime/update.ts";
 import { currentIdentity, forgetIdentity, joinDot } from "./shared.ts";
 
-const META_TIMEOUT_MS = 3000;
+/** `status` and `version` answer without the server when it takes longer than this. */
+const SERVER_TIMEOUT_MS = 3000;
+
+/** What `work` gives, or undefined when it takes longer than `limitMs`. */
+async function within<T>(limitMs: number, work: Promise<T>): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), limitMs);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function publicUser(user: Identity) {
   return { id: user.id, username: user.username, display_name: user.display_name };
@@ -37,20 +53,27 @@ async function readCode(ctx: CommandContext): Promise<string | null> {
 async function login(ctx: CommandContext, input: CommandInput): Promise<CommandResult> {
   const { session, out } = ctx;
   const withToken = input.flags["with-token"] === true;
+  let takeBack: ReturnType<typeof out.hold> = () => {};
   const user = withToken
     ? await session.signInWithToken(await readToken(ctx))
     : await session.signIn({
         noBrowser: input.flags["no-browser"] === true,
         onUrl(url, flow) {
-          out.notice(
+          takeBack = out.hold([
             flow === "loopback"
               ? "Opening your browser to sign in. If it doesn't open, go to:"
               : "Open this link, approve, then paste the code here:",
-          );
-          out.notice(url);
+            url,
+          ]);
         },
-        readCode: () => readCode(ctx),
+        async readCode() {
+          const code = await readCode(ctx);
+          // The prompt leaves one row, with the code masked.
+          if (code !== null) takeBack(1);
+          return code;
+        },
       });
+  takeBack();
   forgetIdentity(ctx);
   if ((await session.source()) === "env") out.warn("DIAS_TOKEN is set, so commands use it instead of this sign-in");
 
@@ -99,11 +122,39 @@ async function whoami(ctx: CommandContext): Promise<CommandResult> {
   };
 }
 
-async function status(ctx: CommandContext): Promise<CommandResult> {
+const SIGN_IN_EXPIRED = "Sign-in expired. Run: dias login";
+
+type SessionState = "active" | "expired" | "unverified";
+
+/** Asks the server whether the stored sign-in still works, which refreshes it when it is due. */
+async function checkSignIn(ctx: CommandContext, limitMs: number): Promise<{ session: SessionState; user?: Identity }> {
+  try {
+    const user = await within(limitMs, ctx.api.me());
+    return user ? { session: "active", user } : { session: "unverified" };
+  } catch (error) {
+    const refused = isDiasError(error) && (error.code === "not_signed_in" || error.code === "invalid_token");
+    return { session: refused ? "expired" : "unverified" };
+  }
+}
+
+export async function runStatus(
+  ctx: CommandContext,
+  { timeoutMs = SERVER_TIMEOUT_MS }: { timeoutMs?: number } = {},
+): Promise<CommandResult> {
   const { session, rt } = ctx;
   const { style } = ctx.out;
+  // Read before the check: a refused refresh removes the sign-in, and with it whose it was.
   const source = await session.source();
-  const user = source ? await currentIdentity(ctx) : null;
+  let user = source ? await currentIdentity(ctx) : null;
+  let state: SessionState | undefined;
+  if (source === "env") state = "active";
+  else if (source) {
+    const checked = await checkSignIn(ctx, timeoutMs);
+    state = checked.session;
+    user = checked.user ?? user;
+    if (state === "expired") forgetIdentity(ctx);
+  }
+  const expired = state === "expired";
   const focused = user ? ctx.config.focus(session.server, user.id) : null;
   const account = user ? `@${user.username}` : "Not signed in";
 
@@ -115,63 +166,45 @@ async function status(ctx: CommandContext): Promise<CommandResult> {
   rows.push([style.dim("Version"), rt.version]);
   const lines = style.table(rows);
   if (!source) lines.push(style.dim("Run: dias login"));
+  if (expired) lines.push(SIGN_IN_EXPIRED);
+  if (state === "unverified") lines.push(style.dim("Couldn't check the sign-in with the server"));
 
   return {
     data: {
-      signed_in: source !== null,
+      signed_in: source !== null && !expired,
+      ...(state ? { session: state } : {}),
       user: user && publicUser(user),
       token_source: source,
       focused_map: focused,
       server: session.server,
       cli_version: rt.version,
     },
-    message: joinDot([account, focused ? focused.title : "no map in focus", `dias ${rt.version}`]),
+    message: expired
+      ? SIGN_IN_EXPIRED
+      : joinDot([account, focused ? focused.title : "no map in focus", `dias ${rt.version}`]),
     lines,
   };
 }
 
-/** Compares x.y.z numerically; anything after a dash or plus is ignored. */
-export function isOlder(version: string, minimum: string): boolean {
-  const parts = (text: string) => (text.split(/[-+]/)[0] ?? "").split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const [a, b] = [parts(version), parts(minimum)];
-  for (let i = 0; i < 3; i++) {
-    const difference = (a[i] ?? 0) - (b[i] ?? 0);
-    if (difference !== 0) return difference < 0;
-  }
-  return false;
-}
-
-/** The oldest version the server allows; undefined when it did not answer in time. */
-async function serverMinimum(ctx: CommandContext, timeoutMs: number): Promise<string | null | undefined> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), timeoutMs);
-  });
-  try {
-    return await Promise.race([ctx.api.meta().then((meta) => meta.clients.cli.minimum), timeout]);
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function runVersion(
   ctx: CommandContext,
-  { node = process.versions.node, timeoutMs = META_TIMEOUT_MS }: { node?: string; timeoutMs?: number } = {},
+  { node = process.versions.node, timeoutMs = SERVER_TIMEOUT_MS }: { node?: string; timeoutMs?: number } = {},
 ): Promise<CommandResult> {
   const { rt, session } = ctx;
   const { style } = ctx.out;
-  const minimum = await serverMinimum(ctx, timeoutMs);
+  // Undefined when the server did not answer.
+  const minimum = await within(timeoutMs, ctx.api.meta().then((meta) => meta.clients.cli.minimum)).catch(() => undefined);
+  const channel = installChannel();
   const supported = minimum === undefined ? null : minimum === null || !isOlder(rt.version, minimum);
   const message = `dias ${rt.version}`;
   const lines = [message, style.dim(rt.commit)];
   if (supported === false)
-    lines.push("This version of dias is too old", style.dim("Run: npm i -g @bialowas/dias-cli"));
+    lines.push("This version of dias is too old", style.dim(upgradeHint(channel)));
   return {
     data: {
       version: rt.version,
       commit: rt.commit,
+      channel,
       api: "v1",
       node,
       server: session.server,
@@ -185,7 +218,7 @@ export async function runVersion(
 
 export const versionCommand: CommandDef = {
   path: ["version"],
-  summary: "Show the version, and whether the server still supports it",
+  summary: "Show the version, and whether the server supports it",
   auth: false,
   run: (ctx) => runVersion(ctx),
 };
@@ -219,8 +252,10 @@ export const accountCommands: CommandDef[] = [
   {
     path: ["status"],
     summary: "Show the account, the map in focus and the version",
+    description:
+      "Asks the server for up to 3 seconds whether the sign-in still works. With --json, data.session is active, expired or unverified (no answer from the server). The exit code is 0 for all three.",
     auth: false,
-    run: status,
+    run: (ctx) => runStatus(ctx),
   },
   versionCommand,
 ];

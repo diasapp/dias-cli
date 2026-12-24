@@ -154,6 +154,10 @@ export function fakeOutput(rt: FakeRuntime, mode: OutputMode = "json", interacti
     progress: (line) => void rt.err.write(`${line}\n`),
     warn: (line) => void rt.err.write(`${line}\n`),
     notice: (line) => void rt.err.write(`${line}\n`),
+    hold(lines) {
+      for (const line of lines) rt.err.write(`${line}\n`);
+      return () => {};
+    },
     debug: () => {},
   };
 }

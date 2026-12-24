@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.0
+
+New ways to install:
+
+- Install with Homebrew: `brew install julianbialowas/tap/dias`.
+- Install with a script on macOS and Linux: `curl -fsSL https://dias.travel/install.sh | sh`.
+- Standalone binaries for macOS and Linux that need no Node.js, with checksums and build
+  attestations.
+
+For scripts and agents. Three of these change what a script reads:
+
+- **`ok` now agrees with the exit code.** When part of a batch fails (exit 7), the answer has
+  `"ok": false` and an `error` with the code `partial_batch`. `data` is still there, with a
+  status for each item.
+- **`--format jsonl` ends with a summary line.** It has `"summary": true` and everything the item
+  lines leave out: the next cursor, what was not sent, how long to wait and the counts. `add`
+  and `remove` now print one line per item too.
+- **`map delete` no longer hands back a command with `--yes`.** `confirm_command` stops at
+  `--confirm <slug>`, so whoever runs it has to ask first.
+- **`dias status` checks the sign-in with the server**, for up to 3 seconds. `data.session` is
+  `active`, `expired` or `unverified`.
+- **`--verbose` prints one line per request** on stderr: method, path, status, time and request id.
+- The agent skill installs as a plugin in Claude Code, Codex, Gemini CLI and Antigravity. The
+  README has the command for each.
+
+Everything else:
+
+- **A notice when a new version is out**, at most once a day and only on a terminal. Set
+  `DIAS_NO_UPDATE_NOTIFIER` to turn it off. dias never updates itself.
+- The upgrade command matches how dias was installed: npm, Homebrew or the install script.
+  `dias version --json` has it as `data.channel`.
+- `dias login` clears its link from the terminal once you are signed in.
+
 ## 0.1.2
 
 - A new README: install, upgrade, authentication, quick start, global flags, output and

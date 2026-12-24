@@ -27,9 +27,12 @@ jobs:
           package-manager-cache: false
       - name: The tag is the version in package.json
         run: test "v$(node -p "JSON.parse(fs.readFileSync('package.json', 'utf8')).version")" = "$GITHUB_REF_NAME"
+      - name: The plugin manifests have that version too
+        run: node scripts/check-versions.mjs
       - name: The README no longer says the release is missing from npm
         run: "! grep -q 'not on npm yet' README.md"
       - run: npm ci
+      - run: npm run contract:check
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

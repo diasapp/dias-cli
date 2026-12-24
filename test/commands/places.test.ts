@@ -108,19 +108,19 @@ describe("search", () => {
       { args: ["kyo", "to"], flags: { type: "city", country: "jp", limit: "3" } },
       { api: { search: async (params) => ((sent = params), { results }) } },
     );
-    const { data, message, lines, rows, exitCode } = await result;
+    const { data, message, lines, lists, exitCode } = await result;
     assert.deepEqual(sent, { q: "kyo to", type: ["city"], country: "JP", limit: 3 });
     assert.deepEqual(data, { query: "kyo to", results });
     assert.equal(message, '2 places match "kyo to"');
     assert.deepEqual(lines, ["Kyoto     Japan  city/kyoto", "Kyotango  Japan  city/kyotango"]);
-    assert.deepEqual(rows, results);
+    assert.deepEqual(lists, ["results", "external"]);
     assert.equal(exitCode ?? 0, 0);
   });
 
   it("puts open-data places under their own heading, with the attribution last", async () => {
     const found = { results: [place("Kyoto")], external: [external("Kyoto Cafe")], attribution: "© Overture" };
     const { result } = run("search", { args: ["kyoto"], flags: { "include-external": true } }, { api: { search: async () => found } });
-    const { message, lines, rows } = await result;
+    const { message, lines } = await result;
     assert.equal(message, '2 places match "kyoto"');
     assert.deepEqual(lines, [
       "Kyoto       Japan                        city/kyoto",
@@ -129,7 +129,6 @@ describe("search", () => {
       "Kyoto Cafe  cafe · Oakland · California  overture/abc",
       "© Overture",
     ]);
-    assert.equal(rows?.length, 2);
   });
 
   it("succeeds with nothing found, and suggests open data once", async () => {
@@ -183,7 +182,7 @@ describe("resolve", () => {
       { args: ["Kyoto", "Springfield", "Nowhere", "Slow", "Nara"], flags: { country: "US" } },
       { api: { resolve: async (sent) => ((body = sent), answer(results)) } },
     );
-    const { data, message, lines, rows, exitCode } = await result;
+    const { data, message, lines, lists, exitCode } = await result;
     assert.ok(body && !("map_id" in body));
     assert.deepEqual(body.queries[0], { q: "Kyoto", country: "US" });
     assert.deepEqual(data, { results, limits: { remaining_today: 900 } });
@@ -197,7 +196,7 @@ describe("resolve", () => {
       "Slow  timed out, ask again",
       "✦ Nara   Japan  city/nara",
     ]);
-    assert.deepEqual(rows, results);
+    assert.deepEqual(lists, ["results"]);
     assert.equal(exitCode, 0);
   });
 

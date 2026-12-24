@@ -116,7 +116,7 @@ describe("map list", () => {
       { ...maps[1], focused: true },
     ];
     assert.deepEqual(result.data, { maps: rows });
-    assert.deepEqual(result.rows, rows);
+    assert.deepEqual(result.lists, ["maps"]);
     assert.equal(result.message, "2 maps");
     assert.match(result.lines?.[0] ?? "", /^ {3}Oslo {8}@julian\/oslo/);
     assert.match(result.lines?.[1] ?? "", /^✦ {2}Japan Trip {2}@julian\/japan-trip .* editor$/);
@@ -356,7 +356,7 @@ describe("map show", () => {
     const result = await run(ctx, "show");
     assert.deepEqual(calls, [[ID, {}]]);
     assert.deepEqual(result.data, { map: { ...fakeMap(), focused: true }, items, next_cursor: null });
-    assert.deepEqual(result.rows, items);
+    assert.deepEqual(result.lists, ["items"]);
     assert.equal(result.message, "Japan Trip · 12 places");
     const lines = result.lines ?? [];
     assert.match(lines[0] ?? "", /^✦ {2}Japan Trip/);
@@ -428,12 +428,20 @@ describe("map delete", () => {
 
   it("without --confirm, says what would go", async () => {
     const { ctx, calls, planned } = setup({ globals: { yes: true } });
+    Object.assign(ctx.out, { mode: "json" });
     const error = await failure(run(ctx, "delete", ["japan-trip"]));
     assert.deepEqual(calls, [[ID]]);
     assert.equal(error.code, "confirmation_required");
     assert.equal(error.message, "Deleting Japan Trip removes 12 places and 3 routes");
+    assert.equal(error.hint, "Ask the member first. On a yes, run confirm_command with --yes");
+    assert.deepEqual(error.details, { planned, confirm_command: command });
+    assert.ok(command.endsWith("--confirm japan-trip"));
+  });
+
+  it("without --confirm in text mode, names the command to run", async () => {
+    const { ctx } = setup({ tty: true });
+    const error = await failure(run(ctx, "delete", ["japan-trip"]));
     assert.equal(error.hint, `Run: ${command}`);
-    assert.deepEqual(error.details, { planned, confirm_command: `${command} --yes` });
   });
 
   it("words the counts", async () => {
@@ -497,8 +505,8 @@ describe("map delete", () => {
     const error = await failure(run(ctx, "delete", ["japan-trip"], { confirm: "japan-trip" }));
     assert.equal(error.code, "confirmation_required");
     assert.equal(error.message, "Deleting Japan Trip needs --yes when there is no terminal");
-    assert.equal(error.hint, `Run: ${command} --yes`);
-    assert.deepEqual(error.details, { confirm_command: `${command} --yes` });
+    assert.equal(error.hint, "Add --yes once the member has agreed");
+    assert.deepEqual(error.details, { confirm_command: command });
     assert.deepEqual(calls, []);
   });
 

@@ -448,6 +448,7 @@ async function add(ctx: CommandContext, input: CommandInput): Promise<CommandRes
     },
     message,
     lines: report(style, message, summary.added > 0, failed, retryAfter),
+    lists: ["items"],
     exitCode: failed.length === 0 ? EXIT.ok : EXIT.partial,
   };
 }
@@ -484,6 +485,7 @@ async function addSpot(ctx: CommandContext, input: CommandInput): Promise<Comman
     message,
     lines: report(style, message, item.status === "added", done ? [] : [item], undefined),
     exitCode: done ? EXIT.ok : EXIT.partial,
+    partialHint: "Read data.item: it has its own status",
   };
 }
 
@@ -535,6 +537,7 @@ async function remove(ctx: CommandContext, input: CommandInput): Promise<Command
     },
     message,
     lines: report(style, message, summary.removed > 0, failed, retryAfter),
+    lists: ["items"],
     exitCode: failed.length === 0 ? EXIT.ok : EXIT.partial,
   };
 }

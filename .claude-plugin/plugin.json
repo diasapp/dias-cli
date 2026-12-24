@@ -1,11 +1,18 @@
 {
   "name": "dias",
-  "description": "Teaches Claude to use the dias command line: find places and add them to your Dias maps.",
-  "version": "0.1.2",
+  "displayName": "Dias",
+  "description": "Turn trip notes into a map. Teaches Claude to use the dias command line: find places and add them to your Dias maps.",
+  "version": "0.2.0",
   "author": {
-    "name": "Dias"
+    "name": "Dias",
+    "url": "https://dias.travel"
   },
   "homepage": "https://dias.travel",
   "repository": "https://github.com/julianbialowas/dias-cli",
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": ["maps", "travel", "road trips", "places", "cli"],
+  "documentationUrl": "https://github.com/julianbialowas/dias-cli#ai-agents",
+  "supportUrl": "https://github.com/julianbialowas/dias-cli/issues",
+  "privacyPolicyUrl": "https://dias.travel/privacy",
+  "termsOfServiceUrl": "https://dias.travel/terms"
 }

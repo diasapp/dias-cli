@@ -34,7 +34,7 @@ const EXIT_MEANINGS: Record<keyof typeof EXIT, string> = {
   auth: "not signed in, or the token no longer works",
   confirm: "a delete needs confirming",
   rateLimited: "too many requests, retry later",
-  partial: "some items of a batch failed",
+  partial: "some items of a batch failed or were not sent",
   interrupted: "interrupted",
 };
 
@@ -57,6 +57,7 @@ const ERROR_CODES: Record<CliErrorCode, true> = {
   confirm_mismatch: true,
   limit_reached: true,
   rate_limited: true,
+  partial_batch: true,
   idempotency_in_flight: true,
   idempotency_mismatch: true,
   cli_outdated: true,
@@ -71,6 +72,7 @@ const ENVIRONMENT = [
   { name: "DIAS_API_URL", description: "Another Dias server" },
   { name: "DIAS_CONFIG_DIR", description: "Where the CLI keeps its files" },
   { name: "DIAS_NO_KEYCHAIN", description: "Keep the sign-in in a private file, not the system keychain" },
+  { name: "DIAS_NO_UPDATE_NOTIFIER", description: "Never look for a newer version" },
   { name: "NO_COLOR", description: "Print without colour" },
 ] as const;
 

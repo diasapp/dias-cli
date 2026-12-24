@@ -433,13 +433,17 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   // While the home screen is up, everything that is said or asked goes through its
   // one screen, the runtime's own warnings included (they reach `ctx.out` by name),
   // so the screen always knows what is on it.
-  const plainOut = { progress: ctx.out.progress, warn: ctx.out.warn, notice: ctx.out.notice };
+  const plainOut = { progress: ctx.out.progress, warn: ctx.out.warn, notice: ctx.out.notice, hold: ctx.out.hold };
   const routeOut = () =>
     Object.assign(ctx.out, {
       progress: (line: string) => say([style.dim(line)]),
       warn: (line: string) => say([line]),
       notice: (line: string) => say([line]),
-    } satisfies Pick<Output, "progress" | "warn" | "notice">);
+      hold: (lines: string[]) => {
+        say(lines);
+        return () => {};
+      },
+    } satisfies Pick<Output, "progress" | "warn" | "notice" | "hold">);
   const homePrompter: Prompter = {
     confirm: (question) => confirmLine(term, screen, style, question),
     pick: (pickTitle, options) => pickList(term, screen, { title: pickTitle, options, style }),
@@ -514,9 +518,10 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     };
     const out: Output = {
       ...ctx.out,
-      notice: (line) => {
-        link.push(line);
+      hold: (lines) => {
+        link = lines;
         showLink();
+        return () => {};
       },
     };
     // A code has to be pasted next to its link, so there the link stays until the sign-in is done.

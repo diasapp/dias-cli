@@ -9,6 +9,8 @@ export type CliErrorCode =
   | "invalid_ref"
   | "usage"
   | "network"
+  /** Some items of a batch did not go through. The envelope still has `data`. */
+  | "partial_batch"
   /** A bug in the CLI itself. */
   | "internal";
 
@@ -49,6 +51,7 @@ const EXIT_BY_CODE: Record<CliErrorCode, number> = {
   confirmation_required: EXIT.confirm,
   confirm_mismatch: EXIT.confirm,
   rate_limited: EXIT.rateLimited,
+  partial_batch: EXIT.partial,
 };
 
 export function exitCodeFor(code: string): number {

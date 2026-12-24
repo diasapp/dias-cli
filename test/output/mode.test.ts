@@ -90,6 +90,37 @@ describe("createOutput", () => {
     }
   });
 
+  it("hold takes its lines off a terminal again, counted as they wrap", () => {
+    const rt = fakeRuntime({ tty: true });
+    const takeBack = createOutput(rt, globals()).hold(["Open this:", "x".repeat(81)]);
+    const printed = `Open this:\n${"x".repeat(81)}\n`;
+    assert.equal(rt.err.text(), printed);
+    takeBack(1);
+    assert.equal(rt.err.text(), `${printed}\r\u001b[4A\u001b[J`);
+    takeBack();
+    assert.equal(rt.err.text(), `${printed}\r\u001b[4A\u001b[J`);
+  });
+
+  it("the next line on stderr takes held lines off too", () => {
+    const rt = fakeRuntime({ tty: true });
+    const out = createOutput(rt, globals());
+    out.hold(["Open this"]);
+    out.warn("careful");
+    assert.equal(rt.err.text(), "Open this\n\r\u001b[1A\u001b[Jcareful\n");
+  });
+
+  it("hold is a plain notice wherever nothing can be taken off", () => {
+    const dumb = fakeRuntime({ tty: true, env: { TERM: "dumb" } });
+    const piped = fakeRuntime({ tty: true });
+    piped.err.isTTY = false;
+    for (const [rt, flags] of [[fakeRuntime(), {}], [fakeRuntime({ tty: true }), { json: true }], [dumb, {}], [piped, {}]] as const) {
+      const out = createOutput(rt, globals(flags));
+      out.hold(["Open this"])();
+      out.warn("careful");
+      assert.equal(rt.err.text(), "Open this\ncareful\n");
+    }
+  });
+
   it("debug needs --debug and masks anything shaped like a credential", () => {
     const quiet = fakeRuntime();
     createOutput(quiet, globals()).debug("GET /api/v1/me 200 5 ms");

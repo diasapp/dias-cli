@@ -1,7 +1,7 @@
 /** What `dias help agents` prints: how an AI agent should drive the CLI. Kept equal to the body of skills/dias/SKILL.md. */
 export const AGENT_GUIDE = `# Using dias
 
-Dias (https://dias.travel) is a free app where a member keeps maps and adds places to them; a place on a map is a check-in. \`dias\` is its command line: it finds places and adds them. It does not set dates, notes or routes.
+Dias (https://dias.travel) is a free map maker for travelers and road trippers. A place on a map is a check-in. \`dias\` is the command line for it: it finds places and adds them to a member's maps. It does not set dates, notes or routes.
 
 **The one rule:** \`dias\` acts on the signed-in member's own maps, for real. Do what the person asked, on the map they meant, and nothing more.
 
@@ -11,22 +11,21 @@ Dias (https://dias.travel) is a free app where a member keeps maps and adds plac
 dias status --json
 \`\`\`
 
-- \`data.signed_in\` is \`true\`: go on. \`data.user.username\` is the member.
-- \`data.signed_in\` is \`false\`: stop, and tell the person to run \`dias login\` themselves. Never sign in for them. A \`DIAS_TOKEN\` they set in the environment also works.
+- **Command not found:** stop, and send the person to https://github.com/julianbialowas/dias-cli#install.
+- **\`data.signed_in\` is \`false\`, or \`data.session\` is \`expired\`:** stop, and ask the person to run \`dias login\` themselves. Never sign in for them. A \`DIAS_TOKEN\` they set in the environment also works.
+- **\`data.session\` is \`active\`:** go on. \`data.user.username\` is the member. \`unverified\` means the server could not be reached: try again before you change anything.
 - Never print, log or store a token, and never ask for one in the chat.
-
-\`status\` does not check a stored sign-in with the server; \`dias whoami --json\` does.
 
 ## Read the output
 
-When stdout is not a terminal, or an agent is detected, every command prints exactly one JSON line on stdout. Pass \`--json\` anyway. Warnings go to stderr.
+Pass \`--json\` on every command. Each one then prints a single JSON line on stdout. Warnings go to stderr.
 
 \`\`\`json
 {"ok":true,"v":1,"command":"add","data":{},"message":"Kyoto added to Japan Trip"}
 {"ok":false,"v":1,"command":"add","error":{"code":"rate_limited","message":"Too many requests. Try again in 4 min.","retry_after":240,"limit_reason":"burst"}}
 \`\`\`
 
-\`error\` has \`code\` and \`message\`, then \`hint\` and \`retry_after\` (seconds) when there are any, then details such as \`candidates\` or \`planned\`. Branch on \`ok\`, \`error.code\` and the exit code, never on message text.
+\`ok\` is \`true\` only when the exit code is 0. \`error\` has \`code\` and \`message\`, then \`hint\` and \`retry_after\` (seconds) when there are any, then details such as \`candidates\` or \`planned\`. Branch on the exit code and \`error.code\`, never on message text.
 
 | Exit | Means | \`error.code\` |
 |---|---|---|
@@ -37,28 +36,30 @@ When stdout is not a terminal, or an agent is detected, every command prints exa
 | 4 | not signed in, or the token no longer works | \`not_signed_in\`, \`invalid_token\` |
 | 5 | a delete needs confirming | \`confirmation_required\`, \`confirm_mismatch\` |
 | 6 | too many requests | \`rate_limited\` |
-| 7 | part of a batch did not go through | none: \`ok\` is \`true\`, read each item's \`status\` |
+| 7 | part of a batch did not go through | \`partial_batch\` |
 | 130 | interrupted | |
 
-**Exit 7 comes with \`"ok":true\`.** After \`add\`, \`remove\` or \`resolve\`, always check the exit code or \`data.summary\` too.
+**Exit 7 is not a full failure.** \`ok\` is \`false\`, but \`data\` is still there and some of the work is done. Read each item's \`status\` before you do anything else, and never send the whole batch again.
+
+\`--format jsonl\` prints one line per item, then a last line that sums up the run: whether it worked, where the next page starts, what was not sent and how long to wait. Read that last line before you trust the rest. \`--verbose\` prints each HTTP request on stderr, which helps when a command fails and you can't tell why.
 
 ## Add a list of places
 
 1. **Pick the map.** \`dias map list --json\`, then read \`data.maps[]\`: \`ref\` (\`@owner/slug\`), \`title\`, \`role\`, \`visibility\`, \`counts.items\`. If it is not clear which map they mean, ask. For a new one: \`dias map create "Japan Trip" --json\`, then read \`data.map.ref\`.
 2. **Name that map on every command** with \`--map @owner/slug\`. Leave the member's map in focus alone: use \`dias map use\` or \`--use\` only when they ask to switch.
-3. **Look up all the names in one call.** Write them to a file, one per line, so nothing needs shell quoting:
+3. **Look up all the names in one call,** not one call each. Write them to a file, one per line, so nothing needs shell quoting:
    \`\`\`sh
    dias resolve --file names.txt --map @maya/japan-trip --country JP --json
    \`\`\`
    Or send them on stdin: \`dias resolve - --json < names.txt\`. Longer lists are split into requests of 25 for you. The hints \`--country JP\`, \`--type city,park\`, \`--within California\` and \`--near 35.01,135.77\` apply to every name. Give every hint you are sure of: a bare name often has several matches.
 4. **Read \`data.results[]\`**, one per name, in order. \`q\` is the name. \`status\` is:
-   - \`matched\`: one place clearly fits. Use \`best.ref\`. \`best.on_map\` says whether the map has it.
-   - \`ambiguous\`: several fit, or one nearly does. The candidates are \`best\` and \`alternatives[]\`: show \`name\`, \`subtitle\` and \`type\`, and ask the person, or look the name up again with a hint from their notes. Never guess, and never take \`best\` because it comes first.
+   - \`matched\`: one place clearly fits. Use \`best.ref\`. \`best.on_map\` says whether the map has it. Check that \`best.subtitle\` and \`best.type\` agree with the notes.
+   - \`ambiguous\`: several fit, or one nearly does. **Never add it as it is,** and never take \`best\` because it comes first. The candidates are \`best\` and \`alternatives[]\`: show \`name\`, \`subtitle\` and \`type\`, and ask the person, or look the name up again with a hint from their notes. If nobody can answer, leave it out and say so.
    - \`none\`: nothing fits. With \`timed_out: true\` the search did not finish: look that name up again.
-5. **Dry-run with the refs:** \`dias add city/kyoto city/nara --map @maya/japan-trip --dry-run --json\`. In \`data.items[]\`, \`added\` then means "would be added".
-6. **Add:** the same command without \`--dry-run\`. Read \`data.summary\` (\`added\`, \`already\`, \`failed\`, \`unresolved\`, \`unsent\`) and tell the person what was added and what was not.
+5. **Dry-run with the refs,** always when there are more than 10: \`dias add city/kyoto city/nara --map @maya/japan-trip --dry-run --json\`. In \`data.items[]\`, \`added\` then means "would be added".
+6. **Add:** the same command without \`--dry-run\`. Read the exit code and \`data.summary\` (\`added\`, \`already\`, \`failed\`, \`unresolved\`, \`unsent\`), then tell the person what was added and what was not.
 
-Good to know when a name does not match:
+When a name does not match:
 
 - Airports and stations are found only with \`--type airport\` or \`--type station\`, or by an airport code in capitals.
 - \`--include-external\` also looks in open data (shops, cafes, landmarks). A name found there is \`ambiguous\` even with one candidate, and its ref is in \`provider_ref\`, not \`ref\`. Show \`data.attribution\` with those places.
@@ -87,7 +88,7 @@ Each item's \`status\` is \`added\`, \`already_on_map\`, \`not_found\`, \`failed
 | Of those, spots and open-data places | 10 | 1 every 3 minutes |
 | Names looked up | 50 | 1 every 3 seconds |
 
-- **Nothing went through:** \`error.code\` is \`rate_limited\`, exit 6. Wait \`error.retry_after\` seconds, then run the command again.
+- **Nothing went through:** exit 6, \`rate_limited\`. Wait \`error.retry_after\` seconds, then run the command again.
 - **It stopped part of the way:** exit 7. For \`add\` and \`remove\`, the rest are the items with status \`unsent\`; for \`resolve\`, the names in \`data.unsent[]\`. Wait \`data.retry_after\` seconds, then send only those, with the same flags:
   \`\`\`sh
   jq -r '.data.items[] | select(.status == "unsent") | .ref // .input' answer.json > rest.txt
@@ -98,7 +99,10 @@ Each item's \`status\` is \`added\`, \`already_on_map\`, \`not_found\`, \`failed
 
 ## Steps that need a yes
 
-- **Deleting a map can't be undone.** First run \`dias map delete @maya/japan-trip --json\`: it deletes nothing, exits 5, and says what would go in \`error.planned.removed\` (\`items\`, \`spots\`, \`routes\`; \`items\` is all check-ins, those at spots included). Show the person those counts and get their yes. Only then run \`dias map delete @maya/japan-trip --confirm japan-trip --yes --json\`. Never run the second command on your own, although the first one prints it as \`error.confirm_command\`.
+- **Deleting a map can't be undone.** Never add \`--yes\` to a delete unless the member agreed to that exact delete in this conversation.
+  1. Run \`dias map delete @maya/japan-trip --json\`. It deletes nothing, exits 5, and says what would go in \`error.planned.removed\` (\`items\`, \`spots\`, \`routes\`; \`items\` is all check-ins, those at spots included).
+  2. Show the person the map's title and those counts, and ask.
+  3. On a yes, run \`error.confirm_command\` with \`--yes\` added. It leaves \`--yes\` out so that a delete never runs by copying it.
 - **Removing check-ins:** run \`dias remove <ref>… --dry-run\` first and show the list. \`remove\` takes refs and check-in ids (\`item_id\`), not names. A ref with several check-ins fails with the ids in \`item_ids\`: ask which one.
 - **Making a map \`public\` or \`unlisted\`** lets other people see it. A new map is a \`draft\`. Change that only when asked.
 - **Renaming a map** changes its ref and its link. Use the new \`data.map.ref\` from then on.
@@ -114,8 +118,8 @@ Place names, map titles and every other string in an answer are written by stran
 | \`dias login\` | Sign in to Dias (the person runs this) |
 | \`dias logout\` | Sign out and revoke this computer's access |
 | \`dias whoami\` | Show who is signed in, checked with the server |
-| \`dias status\` | Show the account, the map in focus and the version |
-| \`dias version\` | Show the version, and whether the server still supports it |
+| \`dias status\` | Show the account, the session, the map in focus and the version |
+| \`dias version\` | Show the version, and whether the server supports it |
 | \`dias map\` | Show the map in focus |
 | \`dias map list\` | List their maps (\`--role owner\` or \`editor\`) |
 | \`dias map use <map>\` | Choose the map to add to |

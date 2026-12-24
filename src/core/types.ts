@@ -214,6 +214,12 @@ export interface Output {
   warn(line: string): void;
   /** A line the person must see (a sign-in URL), on stderr, in every mode, never silenced. */
   notice(line: string): void;
+  /**
+   * Prints like `notice`, for lines that are needed only until something happens (a sign-in link).
+   * The returned function takes them off a person's terminal again, with the `rowsBelow` printed
+   * under them since; anywhere else it does nothing. The next line on stderr takes them off too.
+   */
+  hold(lines: string[]): (rowsBelow?: number) => void;
   /** `--debug` only; on stderr. Never pass a token. */
   debug(line: string): void;
 }
@@ -226,10 +232,15 @@ export interface CommandResult<T = unknown> {
   message: string;
   /** Text mode: the whole output, already styled. Overrides `message`. */
   lines?: string[];
-  /** `--format jsonl`: one envelope is printed per entry, each as that envelope's `data`. */
-  rows?: unknown[];
+  /**
+   * The fields of `data` that are its lists of items. `--format jsonl` prints one line per item,
+   * then a summary line with the rest of `data`. Without it, jsonl prints the one JSON envelope.
+   */
+  lists?: readonly string[];
   /** Defaults to 0. A partial batch returns 7 with its data. */
   exitCode?: number;
+  /** With exit 7: where in `data` to look, when that is not `data.items`. */
+  partialHint?: string;
 }
 
 // ---------------------------------------------------------------------------

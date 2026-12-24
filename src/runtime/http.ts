@@ -17,6 +17,7 @@ import type {
 import { clientHeaders, endpoints } from "../core/endpoints.ts";
 import { DiasError } from "../core/errors.ts";
 import type { ApiClient, Identity, Output, Runtime, Session } from "../core/types.ts";
+import { upgradeHint } from "./channel.ts";
 
 const RETRY_DELAY_MS = 500;
 const MAX_MAP_PAGES = 50;
@@ -132,7 +133,7 @@ function errorFrom(reply: Reply): DiasError {
     message = `Too many requests. Try again ${retryAfter === undefined ? "later" : `in ${waitText(retryAfter)}`}.`;
   } else if (code === "cli_outdated") {
     message = "This version of dias is too old";
-    hint = "Run: npm i -g @bialowas/dias-cli";
+    hint = upgradeHint();
   } else if (code === "token_suspended") {
     hint = "Check Dias Settings, Connected apps";
   }

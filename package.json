@@ -1,6 +1,6 @@
 {
   "name": "@bialowas/dias-cli",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "The command-line interface for Dias, for you and your favorite agent.",
   "keywords": [
     "dias",
@@ -41,7 +41,9 @@
     "dev": "node src/cli.ts",
     "typecheck": "tsc -p .",
     "test": "node --test \"test/**/*.test.ts\"",
+    "contract:check": "node scripts/contract-check.mjs",
     "build": "node scripts/build.mjs",
+    "build:binaries": "node scripts/build-binaries.mjs",
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
@@ -49,6 +51,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.18.0",
+    "bun": "1.5.0",
     "esbuild": "^0.28.2",
     "typescript": "^6.0.3"
   }

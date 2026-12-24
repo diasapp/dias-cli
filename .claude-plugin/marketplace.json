@@ -1,0 +1,25 @@
+{
+  "name": "dias-cli",
+  "description": "The dias command line for AI coding tools.",
+  "owner": {
+    "name": "Dias",
+    "url": "https://dias.travel"
+  },
+  "plugins": [
+    {
+      "name": "dias",
+      "displayName": "Dias",
+      "description": "Turn trip notes into a map. Teaches Claude to use the dias command line: find places and add them to your Dias maps.",
+      "source": "./skills/dias",
+      "author": {
+        "name": "Dias",
+        "url": "https://dias.travel"
+      },
+      "homepage": "https://dias.travel",
+      "repository": "https://github.com/julianbialowas/dias-cli",
+      "license": "MIT",
+      "category": "travel",
+      "keywords": ["maps", "travel", "road trips", "places", "cli"]
+    }
+  ]
+}

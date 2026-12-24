@@ -1,5 +1,5 @@
 import type { GlobalFlags, Output, OutputMode, Runtime } from "../core/types.ts";
-import { colorDepth, createStyle } from "./style.ts";
+import { colorDepth, createStyle, wrappedRows } from "./style.ts";
 
 const AGENT_VARIABLES = ["CLAUDECODE", "CODEX_SANDBOX", "CURSOR_AGENT", "GEMINI_CLI", "AI_AGENT"] as const;
 
@@ -31,18 +31,39 @@ export function createOutput(rt: Runtime, globals: GlobalFlags): Output {
   const mode = outputMode(rt, globals);
   const text = mode === "text";
   const errStyle = createStyle(colorDepth(rt, rt.stderr, globals.noColor));
-  const write = (line: string) => void rt.stderr.write(asLine(line));
+  const interactive =
+    text && Boolean(rt.stdin.isTTY) && Boolean(rt.stdout.isTTY) && !globals.noInput && !detectAgent(rt.env);
+  const erasable = interactive && Boolean(rt.stderr.isTTY) && rt.env.TERM !== "dumb";
+
+  /** Lines on screen that come off with the next one, or when their time is up. */
+  let held: string[] = [];
+  const takeBack = (rowsBelow = 0) => {
+    if (held.length === 0) return;
+    // Counted at the width of now: a window resized since has wrapped the lines again.
+    const columns = rt.stderr.columns || 80;
+    const rows = held.reduce((sum, line) => sum + wrappedRows(line, columns), rowsBelow);
+    held = [];
+    rt.stderr.write(`\r\u001b[${rows}A\u001b[J`);
+  };
+  const write = (line: string) => {
+    takeBack();
+    rt.stderr.write(asLine(line));
+  };
 
   return {
     mode,
     style: createStyle(text ? colorDepth(rt, rt.stdout, globals.noColor) : 0),
-    interactive:
-      text && Boolean(rt.stdin.isTTY) && Boolean(rt.stdout.isTTY) && !globals.noInput && !detectAgent(rt.env),
+    interactive,
     progress(line) {
       if (text && !globals.quiet) write(errStyle.dim(line.replace(/[\r\n]+$/, "")));
     },
     warn: write,
     notice: write,
+    hold(lines) {
+      for (const line of lines) write(line);
+      if (erasable) held = lines;
+      return takeBack;
+    },
     debug(line) {
       // Callers never pass a token; the mask covers stacks and messages written by libraries.
       if (globals.debug) write(`debug: ${hideSecrets(line)}`);

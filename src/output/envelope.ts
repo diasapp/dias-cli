@@ -32,18 +32,37 @@ function isAbort(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
 
+/** `ok` is true only when the exit code is 0, on every line. */
 export function printResult(rt: Runtime, out: Output, command: string, result: CommandResult): number {
+  const { message, lists, exitCode = EXIT.ok } = result;
   if (out.mode === "text") {
-    const lines = result.lines ?? (result.message === "" ? [] : [cleanBlock(result.message)]);
+    const lines = result.lines ?? (message === "" ? [] : [cleanBlock(message)]);
     if (lines.length > 0) rt.stdout.write(`${lines.join("\n")}\n`);
-  } else {
-    const documents = out.mode === "jsonl" && result.rows ? result.rows : [result.data];
-    for (const data of documents) {
-      const envelope = { ok: true, v: ENVELOPE_VERSION, command, data: data ?? null, message: result.message };
-      rt.stdout.write(`${jsonLine(envelope)}\n`);
-    }
+    return exitCode;
   }
-  return result.exitCode ?? EXIT.ok;
+
+  const write = (envelope: object) => void rt.stdout.write(`${jsonLine(envelope)}\n`);
+  const head = { ok: exitCode === EXIT.ok, v: ENVELOPE_VERSION, command };
+  const partial = (hint: string) =>
+    head.ok ? {} : { error: { code: "partial_batch", message, hint: result.partialHint ?? hint } };
+
+  if (out.mode === "jsonl" && lists) {
+    const rest = { ...(result.data as Record<string, unknown>) };
+    for (const name of lists) {
+      for (const item of (rest[name] as unknown[] | undefined) ?? []) write({ ...head, data: item, message });
+      delete rest[name];
+    }
+    // `summary` tells this line from an item's: the rest of `data` is where `--json` has it.
+    write({
+      ...head,
+      summary: true,
+      data: rest,
+      message,
+      ...partial("Read the lines before this one: each item has its own status"),
+    });
+  } else if (head.ok) write({ ...head, data: result.data ?? null, message });
+  else write({ ...head, data: result.data ?? null, ...partial("Read data.items: each item has its own status") });
+  return exitCode;
 }
 
 /** Ctrl-C prints nothing. The stack of an unknown error goes to `out.debug`, which is silent without `--debug`. */

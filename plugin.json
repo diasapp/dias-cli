@@ -1,0 +1,37 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "dias",
+  "version": "0.2.0",
+  "description": "Turn trip notes into a map on Dias, the free map maker for travelers and road trippers. Finds places and adds them with the dias command line.",
+  "author": {
+    "name": "Dias",
+    "url": "https://dias.travel"
+  },
+  "homepage": "https://dias.travel",
+  "repository": "https://github.com/julianbialowas/dias-cli",
+  "license": "MIT",
+  "keywords": ["maps", "travel", "road trips", "places", "cli"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Dias",
+        "shortDescription": "Turn trip notes into a map",
+        "longDescription": "Dias is a free map maker for travelers and road trippers. This plugin teaches the agent to use the dias command line: look up places by name, ask when a name fits several, and add them to your maps. It needs the dias command and a Dias account.",
+        "developerName": "Dias",
+        "category": "Productivity",
+        "websiteURL": "https://dias.travel",
+        "supportURL": "https://github.com/julianbialowas/dias-cli/issues",
+        "privacyPolicyURL": "https://dias.travel/privacy",
+        "termsOfServiceURL": "https://dias.travel/terms",
+        "defaultPrompt": [
+          "Turn these trip notes into a Dias map",
+          "Add Kyoto, Nara and Nikko to my Japan map",
+          "What is on my Dias maps?"
+        ],
+        "brandColor": "#FF4F00",
+        "composerIcon": "./.claude-plugin/icon.png",
+        "logo": "./.claude-plugin/icon.png"
+      }
+    }
+  }
+}

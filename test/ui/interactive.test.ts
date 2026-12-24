@@ -348,8 +348,7 @@ function signInScene({ paste = false }: { paste?: boolean } = {}) {
     summary: "Sign in to Dias",
     auth: false,
     async run(ctx) {
-      ctx.out.notice("Open this link:");
-      ctx.out.notice(LINK);
+      ctx.out.hold(["Open this link:", LINK]);
       if (paste) codes.push(await ctx.prompter.input("Code"));
       else await browser.promise;
       account.signedIn = true;
@@ -477,6 +476,17 @@ test("a warning during a sign-in stays on screen", async (t) => {
     assert.ok(!linkShown(home.screen()));
     await home.leave();
   }
+});
+
+test("every /help row keeps the margin on the right at 80 columns", async (t) => {
+  const home = open(t, { api: server().api, rows: 100 });
+  await home.submit("/help");
+  await home.result("Global flags");
+  const rows = home.screen();
+  assert.ok(rows.some((row) => row.includes("whether the server supports it")));
+  // A row is given without its left margin.
+  for (const row of rows) assert.ok(displayWidth(row) <= 80 - 2 * MARGIN, `${displayWidth(row)} columns: ${row}`);
+  await home.leave();
 });
 
 test("signing in after the header scrolled away prints a new one", async (t) => {
@@ -1053,7 +1063,7 @@ test("offered: the command a hint names, as a line for the box", () => {
     "Try again shortly",
     "Did you mean: --limit",
     "Try: --map <map>",
-    "Run: npm i -g @bialowas/dias-cli",
+    "Run: npm update -g @bialowas/dias-cli",
     "Run: dias ",
     "Type at least 2 characters",
     "Then run: dias map list",

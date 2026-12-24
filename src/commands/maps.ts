@@ -153,7 +153,7 @@ async function runList(ctx: CommandContext, input: CommandInput): Promise<Comman
     message,
     lines:
       maps.length === 0 ? [message, style.dim('Run: dias map create "<title>"')] : mapRows(ctx, maps, focusedId),
-    rows,
+    lists: ["maps"],
   };
 }
 
@@ -271,7 +271,7 @@ async function runShow(ctx: CommandContext, input: CommandInput): Promise<Comman
     data: { map: withFocus(map, focused), items, next_cursor },
     message: placesMessage(ctx, map),
     lines,
-    rows: items,
+    lists: ["items"],
   };
 }
 
@@ -302,7 +302,11 @@ async function runDelete(ctx: CommandContext, input: CommandInput): Promise<Comm
     throw new DiasError(
       "confirmation_required",
       removes ? `Deleting ${title} removes ${removes}` : `Deleting ${title} can't be undone`,
-      { hint: `Run: ${command}`, details: { planned, confirm_command: `${command} --yes` } },
+      {
+        // --yes is left for whoever asked the member: an agent can't delete by running what it was handed.
+        hint: ctx.out.mode === "text" ? `Run: ${command}` : "Ask the member first. On a yes, run confirm_command with --yes",
+        details: { planned, confirm_command: command },
+      },
     );
   }
   if (confirm !== slug) {
@@ -311,8 +315,8 @@ async function runDelete(ctx: CommandContext, input: CommandInput): Promise<Comm
   if (!ctx.globals.yes) {
     if (!ctx.out.interactive) {
       throw new DiasError("confirmation_required", `Deleting ${title} needs --yes when there is no terminal`, {
-        hint: `Run: ${command} --yes`,
-        details: { confirm_command: `${command} --yes` },
+        hint: "Add --yes once the member has agreed",
+        details: { confirm_command: command },
       });
     }
     const holds = contents(map.counts);
@@ -436,7 +440,7 @@ export const mapCommands: CommandDef[] = [
     path: ["map", "delete"],
     summary: "Delete a map and everything on it",
     description:
-      "Without --confirm, nothing is deleted: dias shows what would go. --confirm takes the map's slug, and --yes skips the question.",
+      "Without --confirm, nothing is deleted: dias shows what would go. --confirm takes the map's slug. dias then asks once more, or needs --yes when there is no terminal.",
     args: [MAP_ARG],
     flags: [
       { name: "confirm", type: "string", value: "<slug>", description: "The map's slug, to confirm the delete" },

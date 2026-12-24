@@ -161,10 +161,11 @@ test("commands prints the whole tree", async () => {
   assert.deepEqual(Object.keys(data.exit_codes), ["0", "1", "2", "3", "4", "5", "6", "7", "130"]);
   assert.equal(data.exit_codes["0"], "success");
   assert.deepEqual(data.error_codes.find((entry) => entry.code === "rate_limited"), { code: "rate_limited", exit: 6 });
+  assert.deepEqual(data.error_codes.find((entry) => entry.code === "partial_batch"), { code: "partial_batch", exit: 7 });
   assert.ok(data.global_flags.some((flag) => flag.name === "no-input"));
   assert.deepEqual(
     data.environment.map((variable) => variable.name),
-    ["DIAS_TOKEN", "DIAS_API_URL", "DIAS_CONFIG_DIR", "DIAS_NO_KEYCHAIN", "NO_COLOR"],
+    ["DIAS_TOKEN", "DIAS_API_URL", "DIAS_CONFIG_DIR", "DIAS_NO_KEYCHAIN", "DIAS_NO_UPDATE_NOTIFIER", "NO_COLOR"],
   );
   assert.deepEqual(JSON.parse(result.lines?.join("\n") ?? ""), data);
   assert.deepEqual((await run("help")).data, data);

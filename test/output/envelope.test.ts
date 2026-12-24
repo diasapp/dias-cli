@@ -32,6 +32,7 @@ const EXITS: Record<CliErrorCode, number> = {
   confirmation_required: 5,
   confirm_mismatch: 5,
   rate_limited: 6,
+  partial_batch: 7,
 };
 
 function setup(flags: Partial<GlobalFlags> = {}, options: { tty?: boolean; env?: Record<string, string> } = {}) {
@@ -67,23 +68,35 @@ describe("printResult", () => {
     assert.equal(JSON.parse(line).message, title);
   });
 
-  it("jsonl writes one envelope per row, or one when there are no rows", () => {
-    const rows = setup({ format: "jsonl" });
-    printResult(rows.rt, rows.out, "search", { message: "2 places", data: {}, rows: [{ ref: "a" }, { ref: "b" }] });
+  it("jsonl writes a line per item, then a summary with the rest of data", () => {
+    const { rt, out } = setup({ format: "jsonl" });
+    printResult(rt, out, "search", {
+      message: "2 places",
+      data: { query: "x", results: [{ ref: "a" }], external: [{ ref: "b" }], next_cursor: "c1" },
+      lists: ["results", "external"],
+    });
     assert.equal(
-      rows.rt.out.text(),
+      rt.out.text(),
       '{"ok":true,"v":1,"command":"search","data":{"ref":"a"},"message":"2 places"}\n' +
-        '{"ok":true,"v":1,"command":"search","data":{"ref":"b"},"message":"2 places"}\n',
+        '{"ok":true,"v":1,"command":"search","data":{"ref":"b"},"message":"2 places"}\n' +
+        '{"ok":true,"v":1,"command":"search","summary":true,"data":{"query":"x","next_cursor":"c1"},"message":"2 places"}\n',
     );
+  });
+
+  it("jsonl writes only the summary for an empty list, and the one envelope without a list", () => {
+    const empty = setup({ format: "jsonl" });
+    // `external` is there only when it was asked for.
+    printResult(empty.rt, empty.out, "search", { message: "0", data: { results: [] }, lists: ["results", "external"] });
+    assert.equal(empty.rt.out.text(), '{"ok":true,"v":1,"command":"search","summary":true,"data":{},"message":"0"}\n');
     const single = setup({ format: "jsonl" });
     printResult(single.rt, single.out, "whoami", { message: "hi", data: { id: 1 } });
     assert.equal(single.rt.out.text(), '{"ok":true,"v":1,"command":"whoami","data":{"id":1},"message":"hi"}\n');
   });
 
-  it("json ignores rows", () => {
+  it("json keeps the lists in data", () => {
     const { rt, out } = setup({ json: true });
-    printResult(rt, out, "search", { message: "m", data: { all: true }, rows: [1, 2] });
-    assert.equal(rt.out.text(), '{"ok":true,"v":1,"command":"search","data":{"all":true},"message":"m"}\n');
+    printResult(rt, out, "search", { message: "m", data: { results: [1, 2] }, lists: ["results"] });
+    assert.equal(rt.out.text(), '{"ok":true,"v":1,"command":"search","data":{"results":[1,2]},"message":"m"}\n');
   });
 
   it("text writes the lines, else the message", () => {
@@ -96,6 +109,51 @@ describe("printResult", () => {
     const none = setup({ format: "text" });
     printResult(none.rt, none.out, "map", { message: "m", data: null, lines: [] });
     assert.equal(none.rt.out.text(), "");
+  });
+
+  it("a partial batch is not ok: data stays, and the error says where to look", () => {
+    const result = {
+      message: "Added 1 of 2",
+      data: { items: [{ status: "added" }, { status: "failed" }], unsent: ["Oslo"], retry_after: 12 },
+      lists: ["items"],
+      exitCode: 7,
+    };
+    const json = setup();
+    assert.equal(printResult(json.rt, json.out, "add", result), 7);
+    assert.equal(
+      json.rt.out.text(),
+      '{"ok":false,"v":1,"command":"add","data":{"items":[{"status":"added"},{"status":"failed"}],"unsent":["Oslo"],"retry_after":12},' +
+        '"error":{"code":"partial_batch","message":"Added 1 of 2","hint":"Read data.items: each item has its own status"}}\n',
+    );
+
+    const jsonl = setup({ format: "jsonl" });
+    assert.equal(printResult(jsonl.rt, jsonl.out, "add", result), 7);
+    const lines = jsonl.rt.out.text().trimEnd().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(lines.map((line) => [line.ok, line.summary]), [[false, undefined], [false, undefined], [false, true]]);
+    assert.deepEqual(lines[2], {
+      ok: false,
+      v: 1,
+      command: "add",
+      summary: true,
+      data: { unsent: ["Oslo"], retry_after: 12 },
+      message: "Added 1 of 2",
+      error: {
+        code: "partial_batch",
+        message: "Added 1 of 2",
+        hint: "Read the lines before this one: each item has its own status",
+      },
+    });
+
+    const text = setup({ format: "text" });
+    assert.equal(printResult(text.rt, text.out, "add", { ...result, lines: ["1 added"] }), 7);
+    assert.equal(text.rt.out.text(), "1 added\n");
+    assert.equal(text.rt.err.text(), "");
+  });
+
+  it("a command without data.items gives its own hint", () => {
+    const { rt, out } = setup();
+    printResult(rt, out, "resolve", { message: "m", data: {}, exitCode: 7, partialHint: "Read data.unsent" });
+    assert.equal(JSON.parse(rt.out.text()).error.hint, "Read data.unsent");
   });
 
   it("returns the result's exit code", () => {

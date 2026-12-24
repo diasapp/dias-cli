@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountCommands, isOlder, runVersion } from "../../src/commands/account.ts";
+import { accountCommands, runStatus, runVersion } from "../../src/commands/account.ts";
+import { DiasError } from "../../src/core/errors.ts";
 import type { CommandContext, FlagValues, SignInOptions, SignOutResult } from "../../src/core/types.ts";
-import { fakeContext, fakeOutput, fakeRuntime, ME, memoryConfig, NO_PROMPTS } from "../helpers.ts";
+import { createOutput } from "../../src/output/mode.ts";
+import { fakeContext, fakeOutput, fakeRuntime, ME, memoryConfig, NO_GLOBALS, NO_PROMPTS } from "../helpers.ts";
 
 const SERVER = "https://dias.travel";
 const USER = { id: ME.id, username: "julian", display_name: "Julian" };
@@ -154,11 +156,97 @@ test("whoami", async () => {
   assert.deepEqual(nameless.lines, ["@julian"]);
 });
 
-test("status with stored credentials makes no request", async () => {
-  // Every method of the fake API throws, so a request would fail this test.
-  const result = await run("status", fakeContext({ config: focusedConfig() }));
+test("login takes its link off a terminal once it is done", async () => {
+  const rt = fakeRuntime({ tty: true });
+  const out = createOutput(rt, NO_GLOBALS);
+  // 82 columns: two rows of the 80 there are.
+  const link = `https://dias.travel/${"a".repeat(62)}`;
+  const signIn = async (given: SignInOptions) => {
+    given.onUrl(link, "loopback");
+    assert.ok(rt.err.text().endsWith(`${link}\n`));
+    return ME;
+  };
+  await run("login", fakeContext({ rt, out, session: { signIn } }));
+  assert.ok(rt.err.text().endsWith(`${link}\n\r\u001b[3A\u001b[J`));
+
+  // The pasted code left one more row under the link.
+  const pasted = fakeRuntime({ tty: true });
+  await run(
+    "login",
+    fakeContext({
+      rt: pasted,
+      out: createOutput(pasted, NO_GLOBALS),
+      prompter: { ...NO_PROMPTS, input: async () => "the-code" },
+      session: {
+        signIn: async (given) => {
+          given.onUrl("https://dias.travel/a", "paste");
+          await given.readCode();
+          return ME;
+        },
+      },
+    }),
+    { "no-browser": true },
+  );
+  assert.ok(pasted.err.text().endsWith("https://dias.travel/a\n\r\u001b[3A\u001b[J"));
+});
+
+test("a sign-in that fails leaves its link", async () => {
+  const rt = fakeRuntime({ tty: true });
+  const signIn = async (given: SignInOptions) => {
+    given.onUrl("https://dias.travel/a", "loopback");
+    throw new DiasError("not_signed_in", "Sign-in was cancelled");
+  };
+  await assert.rejects(run("login", fakeContext({ rt, out: createOutput(rt, NO_GLOBALS), session: { signIn } })));
+  assert.ok(rt.err.text().endsWith("https://dias.travel/a\n"));
+});
+
+test("status asks the server whether the stored sign-in works", async () => {
+  // The server's answer wins over what was stored at sign-in.
+  const renamed = { ...ME, username: "jules" };
+  const result = await run("status", fakeContext({ config: focusedConfig(), api: { me: async () => renamed } }));
+  assert.equal((result.data as { session: string }).session, "active");
+  assert.equal(result.message, "@jules · Japan Trip · dias 0.1.0");
+});
+
+test("status with a sign-in the server refuses", async () => {
+  for (const code of ["not_signed_in", "invalid_token"] as const) {
+    const me = async () => {
+      throw new DiasError(code, "no");
+    };
+    const result = await run("status", fakeContext({ config: focusedConfig(), api: { me } }));
+    assert.deepEqual(result.data, {
+      signed_in: false,
+      session: "expired",
+      user: USER,
+      token_source: "oauth",
+      focused_map: FOCUS,
+      server: SERVER,
+      cli_version: "0.1.0",
+    });
+    assert.equal(result.exitCode ?? 0, 0);
+    assert.equal(result.message, "Sign-in expired. Run: dias login");
+    assert.equal(result.lines?.at(-1), "Sign-in expired. Run: dias login");
+  }
+});
+
+test("status offline, or with a server that never answers", async () => {
+  const offline = async () => {
+    throw new DiasError("network", "Can't reach dias.travel");
+  };
+  for (const me of [offline, () => new Promise<never>(() => {})]) {
+    const result = await runStatus(fakeContext({ config: focusedConfig(), api: { me } }), { timeoutMs: 20 });
+    const data = result.data as { signed_in: boolean; session: string };
+    assert.deepEqual([data.signed_in, data.session, result.exitCode ?? 0], [true, "unverified", 0]);
+    assert.equal(result.message, "@julian · Japan Trip · dias 0.1.0");
+    assert.equal(result.lines?.at(-1), "Couldn't check the sign-in with the server");
+  }
+});
+
+test("status signed in", async () => {
+  const result = await run("status", fakeContext({ config: focusedConfig(), api: { me: async () => ME } }));
   assert.deepEqual(result.data, {
     signed_in: true,
+    session: "active",
     user: USER,
     token_source: "oauth",
     focused_map: FOCUS,
@@ -194,7 +282,8 @@ test("status asks the server who an environment token belongs to", async () => {
   const session = { source: async () => "env" as const, storedIdentity: async () => null };
   const result = await run("status", fakeContext({ session, api: { me: async () => ME } }));
   assert.equal(result.message, "@julian · no map in focus · dias 0.1.0");
-  assert.equal((result.data as { token_source: string }).token_source, "env");
+  const data = result.data as { token_source: string; session: string };
+  assert.deepEqual([data.token_source, data.session], ["env", "active"]);
 });
 
 test("version", async () => {
@@ -203,7 +292,7 @@ test("version", async () => {
     clients: { cli: { minimum }, extension: { minimum: null } },
   });
   const version = (api: Parameters<typeof fakeContext>[0]) => runVersion(fakeContext(api), { node: "22.18.0", timeoutMs: 20 });
-  const data = { version: "0.1.0", commit: "test", api: "v1", node: "22.18.0", server: SERVER };
+  const data = { version: "0.1.0", commit: "test", channel: "npm", api: "v1", node: "22.18.0", server: SERVER };
 
   const current = await version({ api: { meta: meta("0.1.0") } });
   assert.deepEqual(current.data, { ...data, minimum: "0.1.0", supported: true });
@@ -214,19 +303,12 @@ test("version", async () => {
 
   const old = await version({ api: { meta: meta("0.2.0") } });
   assert.deepEqual(old.data, { ...data, minimum: "0.2.0", supported: false });
-  assert.deepEqual(old.lines?.slice(2), ["This version of dias is too old", "Run: npm i -g @bialowas/dias-cli"]);
+  assert.deepEqual(old.lines?.slice(2), ["This version of dias is too old", "Run: npm update -g @bialowas/dias-cli"]);
 
   // The unfaked method throws; then a server that never answers.
   assert.deepEqual((await version({})).data, { ...data, minimum: null, supported: null });
   const silent = await version({ api: { meta: () => new Promise(() => {}) } });
   assert.deepEqual(silent.data, { ...data, minimum: null, supported: null });
-});
-
-test("isOlder compares numbers, not text", () => {
-  assert.equal(isOlder("0.9.0", "0.10.0"), true);
-  assert.equal(isOlder("1.0.0", "0.10.9"), false);
-  assert.equal(isOlder("0.1.0", "0.1.0"), false);
-  assert.equal(isOlder("0.1.0-beta.1", "0.1.1"), true);
 });
 
 test("server text is cleaned in the text lines", async () => {

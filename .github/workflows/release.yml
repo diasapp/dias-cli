@@ -1,0 +1,129 @@
+# Builds the standalone binaries. A version tag (`git push origin v0.2.0`) also creates the
+# GitHub Release that install.sh and the Homebrew tap download from. Started by hand, it is a dry
+# run: the same build and tests, with the archives kept as a workflow artifact and no release.
+#
+# publish.yml runs on the same tag and stages the npm package. See docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: The tag is the version in package.json
+        if: github.ref_type == 'tag'
+        run: test "v$(node -p "JSON.parse(fs.readFileSync('package.json', 'utf8')).version")" = "$GITHUB_REF_NAME"
+      - name: The plugin manifests have that version too
+        run: node scripts/check-versions.mjs
+      - run: npm ci
+      - run: npm run contract:check
+      - run: npm run typecheck
+      - run: npm test
+
+  # All four on one Mac: Bun compiles for the other systems too, and only a Mac can sign.
+  build:
+    needs: check
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run build:binaries
+      # Without the secrets it signs ad hoc, and the release notes say so.
+      - name: Sign and notarize the macOS binaries
+        run: scripts/sign-macos.sh
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+      - run: scripts/package-binaries.sh
+      - name: Write the release notes
+        run: |
+          node scripts/release-notes.mjs > release/notes.md
+          cat release/notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            release/archives/
+            release/notes.md
+          if-no-files-found: error
+          compression-level: 0 # the archives are compressed already
+          retention-days: 7
+
+  # Runs install.sh on each system against these archives, laid out as GitHub serves a release.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - name: Install and run dias
+        run: |
+          version=$(sed -nE 's/^.*  dias-(.+)-darwin-arm64\.tar\.gz$/\1/p' archives/checksums.txt)
+          mkdir -p site/latest site/download
+          cp -R archives site/latest/download
+          cp -R archives "site/download/v$version"
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory site &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl -fsS --retry 10 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:8000/
+          DIAS_RELEASES_URL=http://127.0.0.1:8000 DIAS_INSTALL_DIR="$RUNNER_TEMP/bin" sh archives/install.sh
+          "$RUNNER_TEMP/bin/dias" version --json | tee version.json
+          grep -q "\"version\":\"$version\"" version.json
+          "$RUNNER_TEMP/bin/dias" help
+
+  release:
+    if: github.event_name == 'push'
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - name: The archives match their checksums
+        run: sha256sum --check checksums.txt
+        working-directory: archives
+      - uses: actions/attest@v4
+        with:
+          subject-checksums: archives/checksums.txt
+      # gh uploads to a draft and publishes it last, so nobody sees half a release. A prerelease
+      # (v0.2.0-beta.1) never becomes "latest", which install.sh and the tap follow.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=false
+          case $GITHUB_REF_NAME in *-*) prerelease=true ;; esac
+          gh release create "$GITHUB_REF_NAME" archives/* \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --prerelease="$prerelease"

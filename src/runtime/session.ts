@@ -12,6 +12,7 @@ import type {
   StoredCredentials,
 } from "../core/types.ts";
 import { cleanText } from "../output/style.ts";
+import { upgradeHint } from "./channel.ts";
 import { isObject } from "./config.ts";
 import { parseIdentity } from "./credentials.ts";
 import {
@@ -418,7 +419,7 @@ function apiError(body: unknown, response: Response, token: string): DiasError {
   if (code === "cli_outdated") {
     return new DiasError(code, "This version of dias is too old", {
       status,
-      hint: "Run: npm i -g @bialowas/dias-cli",
+      hint: upgradeHint(),
       details: { minimum: text(error.minimum) },
     });
   }

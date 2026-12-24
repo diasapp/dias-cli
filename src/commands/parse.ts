@@ -24,7 +24,7 @@ export const GLOBAL_FLAGS: readonly FlagSpec[] = [
   { name: "no-input", type: "boolean", description: "Never ask, fail instead" },
   { name: "no-color", type: "boolean", description: "Print without colour" },
   { name: "quiet", short: "q", type: "boolean", description: "Hide progress" },
-  { name: "verbose", short: "v", type: "boolean", description: "Print more detail" },
+  { name: "verbose", short: "v", type: "boolean", description: "Print one line per request on stderr" },
   { name: "debug", type: "boolean", description: "Print requests and stacks on stderr" },
   { name: "help", short: "h", type: "boolean", description: "Show help" },
   { name: "version", type: "boolean", description: "Show the version" },

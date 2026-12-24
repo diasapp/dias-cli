@@ -6,16 +6,34 @@ Use it to manage your travel maps.
 
 ## Install
 
+macOS and Linux, with Homebrew:
+
+```bash
+brew install julianbialowas/tap/dias
+```
+
+macOS and Linux, with the install script:
+
+```bash
+curl -fsSL https://dias.travel/install.sh | sh
+```
+
+It checks the download and puts `dias` in `~/.local/bin`. Set `DIAS_INSTALL_DIR` for another folder, or `DIAS_VERSION` for another version.
+
+Any system with Node.js 22.18 or later, including Windows and Alpine Linux:
+
 ```bash
 npm install -g @bialowas/dias-cli
 ```
 
-Requires Node.js 22.18 or later.
+Use one of the three.
 
 ## Upgrade
 
 ```bash
-npm update -g @bialowas/dias-cli
+brew upgrade dias                                # Homebrew
+curl -fsSL https://dias.travel/install.sh | sh   # install script
+npm update -g @bialowas/dias-cli                 # npm
 ```
 
 ## Authentication
@@ -40,7 +58,7 @@ Running `dias` with no arguments opens the home screen. Pass a command for direc
 
 ```text
     █
-  ▀▄█▄▀     dias cli 0.1.2
+  ▀▄█▄▀     dias cli 0.2.0
 ▀▀▀███▀▀▀   @maya
   ▀ █ ▀     Japan Trip · 12 places
     ▀
@@ -86,13 +104,13 @@ dias map create --help
 | Flag | Description |
 | --- | --- |
 | `--json` | Output as JSON |
-| `--format <text\|json\|jsonl>` | Pick the output format (`jsonl` prints one line per row for lists) |
+| `--format <text\|json\|jsonl>` | Pick the output format (`jsonl` prints one line per item, then a summary line) |
 | `--map <map>` | Use this map for one command |
 | `-y`, `--yes` | Answer yes to every question |
 | `--no-input` | Never ask, fail instead |
 | `--no-color` | Print without colour |
 | `-q`, `--quiet` | Hide progress |
-| `-v`, `--verbose` | Print more detail |
+| `-v`, `--verbose` | Print one line per request on stderr |
 | `--debug` | Print requests and stacks on stderr |
 | `-h`, `--help` | Show help |
 | `--version` | Show the version |
@@ -104,14 +122,16 @@ A `<map>` is a slug (`japan-trip`), `@owner/slug`, an id or a map link. A place 
 - `stdout`:
   - Successful command output.
   - In JSON mode, one JSON object per command, for a success or a failure, and nothing else.
+  - With `--format jsonl`, a list prints one object per item, then one with `"summary": true` that has the rest, such as `data.next_cursor`.
 - `stderr`:
   - Human-readable failures in text mode.
-  - Progress, and requests with `--debug`.
+  - Progress, a notice when a new version is out, and requests with `--verbose` or `--debug`.
 - JSON success shape:
   - `{"ok": true, "v": 1, "command": string, "data": object, "message": string}`
 - JSON error shape:
   - `{"ok": false, "v": 1, "command": string, "error": {"code": string, "message": string, "hint"?: string}}`
-  - Common `code` values include: `usage`, `not_signed_in`, `no_focused_map`, `no_match`, `ambiguous`, `not_found`, `confirmation_required`, `rate_limited`. `dias commands` lists them all.
+  - When part of a batch fails, `data` is there too, with a status for each item.
+  - Common `code` values include: `usage`, `not_signed_in`, `no_focused_map`, `no_match`, `ambiguous`, `not_found`, `confirmation_required`, `rate_limited`, `partial_batch`. `dias commands` lists them all.
 - Exit codes:
   - `0` success
   - `1` the request failed
@@ -120,7 +140,7 @@ A `<map>` is a slug (`japan-trip`), `@owner/slug`, an id or a map link. A place 
   - `4` not signed in, or the token no longer works
   - `5` a delete needs confirming
   - `6` too many requests, retry later
-  - `7` some items of a batch failed or were not sent (`ok` is still `true`)
+  - `7` some items of a batch failed or were not sent (`ok` is `false`, and `data` says what happened to each)
   - `130` interrupted
 
 ### Non-Interactive Behavior
@@ -129,7 +149,7 @@ A `<map>` is a slug (`japan-trip`), `@owner/slug`, an id or a map link. A place 
 - When `stdout` is not a terminal (pipes, CI), output is JSON. `--format text` keeps the text.
 - `--no-input` never asks a question: a command that needs a choice fails with exit code `3`.
 - `add` and `resolve` read names from `stdin` with `-`, one per line.
-- `map delete` deletes nothing without `--confirm <slug>`.
+- `map delete` deletes nothing without `--confirm <slug>`, and without a terminal it also needs `--yes`.
 - Dias limits how fast an app can write: 25 places at once, then one every 30 seconds, up to 36 an hour. When a long list hits the limit, `dias` says what was not sent and when to try again.
 
 ## Command Reference
@@ -185,7 +205,7 @@ Options:
 
 #### `status`
 
-Show the account, the map in focus and the version. Works signed out.
+Show the account, the map in focus and the version, and check the sign-in with the server. Works signed out and offline.
 
 Examples:
 
@@ -463,7 +483,7 @@ Options:
 
 #### `version`
 
-Show the version, and whether the server still supports it.
+Show the version, and whether the server supports it.
 
 Examples:
 
@@ -477,27 +497,56 @@ Options:
 
 ## AI Agents
 
-`dias` prints JSON when it detects an agent such as Claude Code, Codex, Cursor or Gemini CLI. You sign in once with `dias login`, and the agent uses that sign-in.
+`dias` prints JSON when it detects an agent such as Claude Code, Codex, Cursor or Gemini CLI. Install `dias` and sign in once with `dias login`. The agent uses that sign-in.
 
-- `dias help agents --format text` prints the guide for agents.
-- `dias commands` prints every command, flag and exit code as JSON.
-- The same guide is a skill in [`skills/dias`](./skills/dias/SKILL.md). For Claude Code, copy it from the installed package:
+A skill teaches the agent how to look up places, when to ask you, and what never to do without a yes.
 
-  ```bash
-  mkdir -p ~/.claude/skills
-  cp -R "$(npm root -g)/@bialowas/dias-cli/skills/dias" ~/.claude/skills/
-  ```
+**Claude Code**
 
-For other agents, paste this into your `AGENTS.md`:
+```
+/plugin marketplace add julianbialowas/dias-cli
+/plugin install dias@dias-cli
+```
+
+**Codex**
+
+```bash
+codex plugin marketplace add julianbialowas/dias-cli
+```
+
+**Gemini CLI**
+
+```bash
+gemini extensions install https://github.com/julianbialowas/dias-cli
+```
+
+**Antigravity**
+
+```bash
+agy plugin install https://github.com/julianbialowas/dias-cli
+```
+
+**Any tool that reads skills**
+
+```bash
+npx skills add julianbialowas/dias-cli
+```
+
+**Everything else:** paste this into your `AGENTS.md`:
 
 ```md
 ## Dias maps
 - Use the `dias` command to find places and add them to my Dias maps.
 - Read `dias help agents --format text` before the first use.
 - Run `dias status --json` first. If I am not signed in, ask me to run `dias login`.
-- Pass `--map @owner/slug` on every command, and run `dias add` with `--dry-run` first.
-- Ask me when a name fits several places, and before you delete or publish a map.
+- Pass `--map @owner/slug` on every command. Look up all the names in one `dias resolve`.
+- Run `dias add` with `--dry-run` first when there are more than 10 places.
+- Ask me when a name fits several places. Never pick one for me.
+- Never add `--yes` to a delete unless I agreed to that delete in this conversation.
 ```
+
+- `dias help agents --format text` prints the full guide. It is the same text as the skill in [`skills/dias`](./skills/dias/SKILL.md).
+- `dias commands` prints every command, flag and exit code as JSON.
 
 ## Environment Variables
 
@@ -507,13 +556,14 @@ For other agents, paste this into your `AGENTS.md`:
 | `DIAS_API_URL` | Another Dias server (https, or http on localhost) |
 | `DIAS_CONFIG_DIR` | Where the CLI keeps its files (default `~/.config/dias`, or `%APPDATA%\dias` on Windows) |
 | `DIAS_NO_KEYCHAIN` | Set to `1` to keep the sign-in in a file, not the keychain |
+| `DIAS_NO_UPDATE_NOTIFIER` | Set to `1` to never look for a newer version |
 | `NO_COLOR` | Print without colour |
 
 ## Privacy
 
 - Without a system keychain, the sign-in goes in a file only you can read (mode 0600 on macOS and Linux) in the config folder, and `dias` says so.
 - You can also revoke a sign-in in Dias Settings, Connected apps.
-- Beyond what a command needs to do its job, the CLI sends its version, your operating system and your processor type. Signing in also sends this computer's name, so you can recognise it in Connected apps. There are no analytics.
+- Beyond what a command needs to do its job, the CLI sends its version, your operating system and your processor type. Signing in also sends this computer's name, so you can recognise it in Connected apps. On a terminal, it also asks GitHub for the latest release, at most once a day. There are no analytics.
 
 ## Development
 
