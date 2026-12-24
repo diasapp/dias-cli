@@ -1,7 +1,7 @@
 {
   "name": "@bialowas/dias-cli",
-  "version": "0.1.0",
-  "description": "Search places and add them to your Dias maps from the terminal.",
+  "version": "0.1.1",
+  "description": "A command-line interface for Dias.",
   "keywords": [
     "dias",
     "maps",
