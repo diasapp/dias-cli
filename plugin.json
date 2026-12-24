@@ -28,7 +28,7 @@
           "Add Kyoto, Nara and Nikko to my Japan map",
           "What is on my Dias maps?"
         ],
-        "brandColor": "#FF4F00",
+        "brandColor": "#000000",
         "composerIcon": "./.claude-plugin/icon.png",
         "logo": "./.claude-plugin/icon.png"
       }
