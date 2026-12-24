@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- The repository moved to the Dias organization on GitHub: `diasapp/dias-cli`. GitHub redirects
+  the old address, so earlier versions keep working.
+- Install with Homebrew: `brew install diasapp/tap/dias`. The old tap name still resolves.
+
+No change to any command or its output.
+
 ## 0.2.1
 
 - The macOS binaries are signed with a Developer ID certificate and notarized by Apple. An

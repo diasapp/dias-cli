@@ -58,7 +58,7 @@ Running `dias` with no arguments opens the home screen. Pass a command for direc
 
 ```text
     █
-  ▀▄█▄▀     dias cli 0.2.1
+  ▀▄█▄▀     dias cli 0.2.2
 ▀▀▀███▀▀▀   @maya
   ▀ █ ▀     Japan Trip · 12 places
     ▀
