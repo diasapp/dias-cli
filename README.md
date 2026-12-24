@@ -1,6 +1,6 @@
 # Dias CLI
 
-The command-line interface for [Dias](https://dias.travel), for you and your favorite agent.
+The command-line interface for [Dias](https://dias.travel), for you and your favorite agent. From the desk of [Julian Bialowas](https://dias.travel/u/julian).
 
 Use it to manage your travel maps.
 
