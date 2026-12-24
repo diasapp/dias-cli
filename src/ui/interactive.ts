@@ -21,13 +21,15 @@ interface State {
   focus: FocusedMap | null;
   /** The map in focus as the server last gave it. */
   map: ApiMap | null;
-  /** The header is still part of the frame, so it can be redrawn. */
-  headerLive: boolean;
   history: string[];
 }
 
 const SEARCH_RESULTS = 8;
 const SUGGESTIONS = 6;
+/** Config key: how many places the map in focus had when dias last saw it. */
+const PLACES_KEY = "focus_places";
+/** How long the first header waits for a place count it has never seen. */
+const HEADER_WAIT_MS = 700;
 const QUIT_WORDS = new Set(["quit", "exit", "/quit", "/exit", "/q"]);
 
 /** Help and error text names shell commands; in here the same command starts with a slash. */
@@ -40,32 +42,38 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   const style = ctx.out.style;
   const term = terminalFor(rt);
   const screen = new Screen(term);
-  const state: State = { signedIn: false, identity: null, focus: null, map: null, headerLive: true, history: [] };
+  const state: State = { signedIn: false, identity: null, focus: null, map: null, history: [] };
   /** Redraws the prompt while it is up. */
   let redraw: (() => void) | null = null;
 
-  const info = (): HomeInfo => ({
-    version: rt.version,
-    signedIn: state.signedIn,
-    username: state.identity?.username ?? null,
-    map: state.focus
-      ? {
-          title: state.map?.title ?? state.focus.title,
-          detail: state.map ? plural(state.map.counts.items, "place") : null,
-        }
-      : null,
-  });
+  // The header is printed once, before anything is fetched, so the number of
+  // places on the map in focus comes from the last time dias saw it.
+  const placesSeen = (): number | null => {
+    if (state.map) return state.map.counts.items;
+    const seen = config.get<{ map_id?: unknown; places?: unknown }>(PLACES_KEY);
+    return seen && seen.map_id === state.focus?.map_id && typeof seen.places === "number" ? seen.places : null;
+  };
+  const rememberPlaces = (map: ApiMap) => {
+    const seen = config.get<{ map_id?: unknown; places?: unknown }>(PLACES_KEY);
+    if (seen?.map_id === map.id && seen.places === map.counts.items) return;
+    config.set(PLACES_KEY, { map_id: map.id, places: map.counts.items });
+  };
+
+  const info = (): HomeInfo => {
+    const places = placesSeen();
+    return {
+      version: rt.version,
+      signedIn: state.signedIn,
+      username: state.identity?.username ?? null,
+      map: state.focus
+        ? { title: state.map?.title ?? state.focus.title, detail: places === null ? null : plural(places, "place") }
+        : null,
+    };
+  };
 
   const title = () => style.clean(state.map?.title ?? state.focus?.title ?? "");
 
   const say = (lines: string[]) => screen.commit(lines);
-
-  /** The header stops being redrawn and stays in the scrollback. */
-  const freezeHeader = () => {
-    if (!state.headerLive) return;
-    state.headerLive = false;
-    say([...headerLines(style, term.columns(), info()), ""]);
-  };
 
   /** What is known without the network: the account and the map in focus. */
   const loadLocal = async () => {
@@ -99,6 +107,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
         const map = await api.map(focus.map_id);
         if (state.focus?.map_id !== map.id) return;
         state.map = map;
+        rememberPlaces(map);
         if (map.title !== focus.title || map.ref !== focus.ref) setFocus(me, map);
       } catch (error) {
         if (isDiasError(error) && error.code === "not_found" && state.focus?.map_id === focus.map_id) {
@@ -118,6 +127,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     state.focus = { map_id: map.id, ref: map.ref, title: map.title };
     state.map = map;
     config.setFocus(session.server, me.id, state.focus);
+    rememberPlaces(map);
   };
 
   const needSignIn = () => {
@@ -167,16 +177,8 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
 
     const draw = () => {
       const columns = term.columns();
-      const under = below();
-      // A short window can't hold the header and the prompt in one frame.
-      if (state.headerLive && 7 + 3 + under.length >= term.rows()) freezeHeader();
-      const head = state.headerLive ? [...headerLines(style, columns, info()), ""] : [];
       const { visible, cursorCol } = buffer.view(columns - 3);
-      const box = boxLines(style, columns, { visible, cursorCol, placeholder: placeholder(), below: under });
-      screen.render({
-        lines: [...head, ...box.lines],
-        cursor: { row: head.length + box.cursor.row, col: box.cursor.col },
-      });
+      screen.render(boxLines(style, columns, { visible, cursorCol, placeholder: placeholder(), below: below() }));
     };
 
     return new Promise((resolve) => {
@@ -397,8 +399,8 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     const item = outcome.data.items[0];
     const on = style.clean(map.title);
     if (item?.status === "added") {
-      if (state.map?.id === map.id)
-        state.map = { ...state.map, counts: { ...state.map.counts, items: state.map.counts.items + 1 } };
+      state.map = { ...map, counts: { ...map.counts, items: map.counts.items + 1 } };
+      rememberPlaces(state.map);
       return say([style.ok(`${name} added to ${on}`)]);
     }
     if (item?.status === "already_on_map") return say([`${name} is already on ${on}`]);
@@ -442,11 +444,24 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   term.acquire();
   try {
     await loadLocal();
-    void refresh();
+    // A token from the environment names no account until the server is asked.
+    if (state.signedIn && !state.identity) {
+      await status("Checking your token…", identity()).catch((error: unknown) => {
+        if (error instanceof Interrupted) throw error;
+      });
+      await loadLocal();
+    }
+    const fresh = refresh();
+    // The first time a map is in focus there is no count to show yet: give the server a moment.
+    if (state.focus && placesSeen() === null) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([fresh, new Promise((resolve) => (timer = setTimeout(resolve, HEADER_WAIT_MS)))]);
+      clearTimeout(timer);
+    }
+    say([...headerLines(style, term.columns(), info()), ""]);
     for (;;) {
       const text = await prompt();
       if (text === null) break;
-      freezeHeader();
       screen.clear();
       try {
         if (!(await handle(text))) break;
@@ -459,7 +474,6 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     }
   } finally {
     screen.clear();
-    if (state.headerLive) say(headerLines(style, term.columns(), info()));
     term.release();
     process.off("exit", restore);
   }
