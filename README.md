@@ -1,4 +1,4 @@
-# @bialowas/dias-cli
+# Dias CLI
 
 The command-line interface for [Dias](https://dias.travel), for you and your favorite agent.
 
