@@ -1,0 +1,40 @@
+{
+  "name": "@bialowas/dias-cli",
+  "version": "0.1.0",
+  "description": "Search places and add them to your Dias maps from the terminal.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "dias": "dist/dias.js"
+  },
+  "files": [
+    "dist",
+    "skills"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/julianbialowas/dias-cli.git"
+  },
+  "homepage": "https://dias.travel",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "dev": "node src/cli.ts",
+    "typecheck": "tsc -p .",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "^2.1.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^6.0.3"
+  }
+}
