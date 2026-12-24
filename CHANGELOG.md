@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3
+
+- The README has a new heading, "Dias CLI", and says who makes it.
+- Dias is described as a free map making tool in the built-in agent guide and the plugin
+  descriptions.
+
+No change to any command or its output.
+
 ## 0.2.2
 
 - The repository moved to the Dias organization on GitHub: `diasapp/dias-cli`. GitHub redirects

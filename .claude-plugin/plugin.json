@@ -2,7 +2,7 @@
   "name": "dias",
   "displayName": "Dias",
   "description": "Turn trip notes into a map. Teaches Claude to use the dias command line: find places and add them to your Dias maps.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "author": {
     "name": "Dias",
     "url": "https://dias.travel"
