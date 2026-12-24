@@ -17,7 +17,7 @@ Dias (https://dias.travel) is a free map maker for travelers and road trippers. 
 dias status --json
 ```
 
-- **Command not found:** stop, and send the person to https://github.com/julianbialowas/dias-cli#install.
+- **Command not found:** stop, and send the person to https://github.com/diasapp/dias-cli#install.
 - **`data.signed_in` is `false`, or `data.session` is `expired`:** stop, and ask the person to run `dias login` themselves. Never sign in for them. A `DIAS_TOKEN` they set in the environment also works.
 - **`data.session` is `active`:** go on. `data.user.username` is the member. `unverified` means the server could not be reached: try again before you change anything.
 - Never print, log or store a token, and never ask for one in the chat.

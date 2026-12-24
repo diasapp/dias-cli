@@ -8,7 +8,7 @@
       "name": "dias",
       "source": {
         "source": "url",
-        "url": "https://github.com/julianbialowas/dias-cli.git"
+        "url": "https://github.com/diasapp/dias-cli.git"
       },
       "policy": {
         "installation": "AVAILABLE",

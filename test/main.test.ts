@@ -198,7 +198,7 @@ test("a newer release is announced on stderr, once a day", async () => {
   assert.equal(first.exit, 0);
   assert.ok(!first.stdout.includes("0.2.0"));
   assert.equal(first.stderr, "dias 0.2.0 is out. You have 0.1.0.\nRun: npm update -g @bialowas/dias-cli\n");
-  assert.deepEqual(asked, ["https://api.github.com/repos/julianbialowas/dias-cli/releases/latest"]);
+  assert.deepEqual(asked, ["https://api.github.com/repos/diasapp/dias-cli/releases/latest"]);
 
   assert.equal((await run(["status"])).stderr, "");
   assert.equal(asked.length, 1);

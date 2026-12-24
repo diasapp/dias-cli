@@ -3,7 +3,7 @@
 ## Report a problem
 
 Please report security problems privately, not in a public issue. On
-[the repository](https://github.com/julianbialowas/dias-cli), open the Security tab and choose
+[the repository](https://github.com/diasapp/dias-cli), open the Security tab and choose
 "Report a vulnerability". That opens a private report on GitHub that only the maintainers can
 read.
 

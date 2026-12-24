@@ -9,7 +9,7 @@ Use it to manage your travel maps.
 macOS and Linux, with Homebrew:
 
 ```bash
-brew install julianbialowas/tap/dias
+brew install diasapp/tap/dias
 ```
 
 macOS and Linux, with the install script:
@@ -504,32 +504,32 @@ A skill teaches the agent how to look up places, when to ask you, and what never
 **Claude Code**
 
 ```
-/plugin marketplace add julianbialowas/dias-cli
+/plugin marketplace add diasapp/dias-cli
 /plugin install dias@dias-cli
 ```
 
 **Codex**
 
 ```bash
-codex plugin marketplace add julianbialowas/dias-cli
+codex plugin marketplace add diasapp/dias-cli
 ```
 
 **Gemini CLI**
 
 ```bash
-gemini extensions install https://github.com/julianbialowas/dias-cli
+gemini extensions install https://github.com/diasapp/dias-cli
 ```
 
 **Antigravity**
 
 ```bash
-agy plugin install https://github.com/julianbialowas/dias-cli
+agy plugin install https://github.com/diasapp/dias-cli
 ```
 
 **Any tool that reads skills**
 
 ```bash
-npx skills add julianbialowas/dias-cli
+npx skills add diasapp/dias-cli
 ```
 
 **Everything else:** paste this into your `AGENTS.md`:
@@ -568,7 +568,7 @@ npx skills add julianbialowas/dias-cli
 ## Development
 
 ```bash
-git clone https://github.com/julianbialowas/dias-cli.git
+git clone https://github.com/diasapp/dias-cli.git
 cd dias-cli
 npm install
 npm run dev -- help     # Run from source

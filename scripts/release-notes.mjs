@@ -30,11 +30,11 @@ console.log(`${changes}
 ## Install
 
 \`\`\`bash
-brew install julianbialowas/tap/dias
+brew install diasapp/tap/dias
 curl -fsSL https://dias.travel/install.sh | sh
 npm install -g @bialowas/dias-cli
 \`\`\`
 
 Use one of the three. ${signing}
 
-To check that a file was built from this repository: \`gh attestation verify <file> --repo julianbialowas/dias-cli\`.`);
+To check that a file was built from this repository: \`gh attestation verify <file> --repo diasapp/dias-cli\`.`);

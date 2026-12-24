@@ -34,10 +34,10 @@ The install script and the Homebrew tap both download from the GitHub Release.
 8. Update the Homebrew tap. It checks for a release every six hours, or at once with:
 
    ```bash
-   gh workflow run update.yml --repo julianbialowas/homebrew-tap
+   gh workflow run update.yml --repo diasapp/homebrew-tap
    ```
 
-   GitHub turns that schedule off after 60 days without a commit in the tap. If the command says the workflow is disabled, run `gh workflow enable update.yml --repo julianbialowas/homebrew-tap` first.
+   GitHub turns that schedule off after 60 days without a commit in the tap. If the command says the workflow is disabled, run `gh workflow enable update.yml --repo diasapp/homebrew-tap` first.
 
 A version with a hyphen, such as `0.2.0-beta.1`, becomes a prerelease. The install script and the tap ignore it, unless someone sets `DIAS_VERSION`. publish.yml is for normal versions only: it sets no npm tag for a prerelease, so do not approve one on npm.
 
@@ -46,7 +46,7 @@ If the Release workflow fails, nothing is public. Run the failed jobs again, or 
 ## Dry run
 
 ```bash
-gh workflow run release.yml --repo julianbialowas/dias-cli
+gh workflow run release.yml --repo diasapp/dias-cli
 ```
 
 This builds, signs and tests the same way, and creates no release. The archives are in the `release` artifact of the run for seven days.
@@ -129,5 +129,5 @@ To move to another Bun version, change `bun` in `devDependencies` and do a dry r
 To check that a file came from this repository's workflow:
 
 ```bash
-gh attestation verify dias-0.2.0-darwin-arm64.tar.gz --repo julianbialowas/dias-cli
+gh attestation verify dias-0.2.0-darwin-arm64.tar.gz --repo diasapp/dias-cli
 ```

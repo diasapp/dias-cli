@@ -5,7 +5,7 @@ import { detectAgent } from "../output/mode.ts";
 import { upgradeHint } from "./channel.ts";
 import { isObject } from "./config.ts";
 
-const LATEST_RELEASE = "https://api.github.com/repos/julianbialowas/dias-cli/releases/latest";
+const LATEST_RELEASE = "https://api.github.com/repos/diasapp/dias-cli/releases/latest";
 const DAY_MS = 24 * 60 * 60_000;
 /** The check runs next to the command, so this is the longest it can hold up a quick one. */
 const CHECK_TIMEOUT_MS = 1_500;

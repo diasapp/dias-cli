@@ -12,7 +12,7 @@
 set -euo pipefail
 export LC_ALL=C
 
-REPO=julianbialowas/dias-cli
+REPO=diasapp/dias-cli
 
 fail() {
   echo "$*" >&2

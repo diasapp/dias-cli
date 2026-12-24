@@ -6,7 +6,7 @@
 # DIAS_VERSION=0.2.0      installs that version, not the latest
 # DIAS_INSTALL_DIR=<dir>  installs there, not in ~/.local/bin
 #
-# It downloads one archive from https://github.com/julianbialowas/dias-cli/releases, checks it
+# It downloads one archive from https://github.com/diasapp/dias-cli/releases, checks it
 # against the release's checksums, and copies one file. It never asks for sudo.
 set -eu
 
@@ -37,7 +37,7 @@ sha256() {
 
 main() {
   # Tests point this at a local server.
-  releases=${DIAS_RELEASES_URL:-https://github.com/julianbialowas/dias-cli/releases}
+  releases=${DIAS_RELEASES_URL:-https://github.com/diasapp/dias-cli/releases}
   npm_hint="Install with npm: npm install -g @bialowas/dias-cli"
 
   for tool in curl tar; do

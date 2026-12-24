@@ -8,11 +8,11 @@
     "url": "https://dias.travel"
   },
   "homepage": "https://dias.travel",
-  "repository": "https://github.com/julianbialowas/dias-cli",
+  "repository": "https://github.com/diasapp/dias-cli",
   "license": "MIT",
   "keywords": ["maps", "travel", "road trips", "places", "cli"],
-  "documentationUrl": "https://github.com/julianbialowas/dias-cli#ai-agents",
-  "supportUrl": "https://github.com/julianbialowas/dias-cli/issues",
+  "documentationUrl": "https://github.com/diasapp/dias-cli#ai-agents",
+  "supportUrl": "https://github.com/diasapp/dias-cli/issues",
   "privacyPolicyUrl": "https://dias.travel/privacy",
   "termsOfServiceUrl": "https://dias.travel/terms"
 }
