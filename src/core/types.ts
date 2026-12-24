@@ -286,6 +286,8 @@ export interface FlagSpec {
   value?: string;
   description: string;
   choices?: readonly string[];
+  /** The command cannot run without it; usage shows it without brackets. */
+  required?: boolean;
 }
 
 export type FlagValues = Record<string, string | boolean | undefined>;

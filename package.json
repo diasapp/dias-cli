@@ -9,7 +9,8 @@
   },
   "files": [
     "dist",
-    "skills"
+    "skills",
+    ".claude-plugin"
   ],
   "engines": {
     "node": ">=22.18.0"

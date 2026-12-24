@@ -362,6 +362,8 @@ async function lookUp(
     map.id,
   );
 
+  // Names a rate limit kept from being looked up are "unsent", not unclear: the ones that were
+  // looked up still go in, so no lookup from the day's allowance is thrown away.
   const unclear: Unresolved[] = [];
   queries.forEach(({ query, pending }, i) => {
     const result = lookup.results[i];
@@ -546,6 +548,7 @@ export const itemCommands: CommandDef[] = [
     description:
       "Adds places by ref, or by name when one place clearly matches. Goes to the map in focus, or to --map. " +
       "If any name is unclear nothing is added, unless --continue-on-error is set. " +
+      "A rate limit can leave the end of a long list unsent: those are listed, and the exit code is 7. " +
       "Places can also come from a file, or from stdin with -, one per line.",
     args: [{ name: "ref|query", description: "A ref such as city/kyoto, a name, or - to read from stdin", variadic: true }],
     flags: [
@@ -564,7 +567,7 @@ export const itemCommands: CommandDef[] = [
     summary: "Add your own spot to a map",
     args: [{ name: "name", description: "What to call it", required: true, variadic: true }],
     flags: [
-      { name: "at", type: "string", value: "<lat,lng>", description: "Where it is" },
+      { name: "at", type: "string", value: "<lat,lng>", description: "Where it is", required: true },
       { name: "category", type: "string", value: "<category>", description: "What kind of place it is", choices: SPOT_CATEGORIES },
       { name: "address", type: "string", value: "<address>", description: "Its address" },
       DRY_RUN,

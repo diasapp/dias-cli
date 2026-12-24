@@ -5,12 +5,20 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { DiasError } from "../core/errors.ts";
 import type { ConfigStore, CredentialStore, Identity, Runtime, StoredCredentials } from "../core/types.ts";
 import { isObject, readJsonObject, writeJsonFile } from "./config.ts";
 
 const SERVICE = "dias-cli";
 const FILE = "credentials.json";
 const LOCK_FILE = "refresh.lock";
+
+/** A lock this old is taken over even if its holder still runs. Longer than any refresh or sign-out holds it. */
+export const LOCK_STALE_MS = 15_000;
+/** Longer than `LOCK_STALE_MS`, so waiting out a stuck holder ends in taking over, not in giving up. */
+export const LOCK_WAIT_MS = 20_000;
+/** Tells this process from an earlier one that had the same pid. */
+const PROCESS_STARTED = Math.round(performance.timeOrigin);
 
 interface KeyringEntry {
   getPassword(): string | null;
@@ -26,8 +34,8 @@ export interface KeyringModule {
 
 export interface CredentialStoreDeps {
   loadKeyring?: () => Promise<KeyringModule | null>;
-  /** Milliseconds. */
-  lock?: { retry?: number; wait?: number; stale?: number };
+  /** Milliseconds, and how to tell whether a process still runs. */
+  lock?: { retry?: number; wait?: number; stale?: number; isAlive?: (pid: number) => boolean };
 }
 
 async function loadSystemKeyring(): Promise<KeyringModule | null> {
@@ -90,7 +98,7 @@ export function createCredentialStore(
   deps: CredentialStoreDeps = {},
 ): CredentialStore {
   const loadKeyring = deps.loadKeyring ?? loadSystemKeyring;
-  const { retry = 75, wait = 10_000, stale = 30_000 } = deps.lock ?? {};
+  const { retry = 75, wait = LOCK_WAIT_MS, stale = LOCK_STALE_MS, isAlive = processAlive } = deps.lock ?? {};
   const file = path.join(config.dir, FILE);
   const lockPath = path.join(config.dir, LOCK_FILE);
   const useKeychain = !rt.env.DIAS_NO_KEYCHAIN;
@@ -188,70 +196,156 @@ export function createCredentialStore(
       return clearFile(server) || removed;
     },
 
+    /** Throws `unavailable` without running `fn` when the lock can't be taken. */
     async withLock(_server, fn) {
-      const owner = randomUUID();
-      const held = await acquire(lockPath, owner, { retry, wait, stale, windows: rt.platform === "win32" });
+      const own = await acquire(lockPath, { retry, wait, stale, isAlive, host: rt.hostname, windows: rt.platform === "win32" });
       try {
         return await fn();
       } finally {
-        if (held) release(lockPath, owner);
+        release(lockPath, own);
       }
     },
   };
 }
 
-interface LockTiming {
+// ---------------------------------------------------------------------------
+// The lock file: one JSON line naming its holder
+// ---------------------------------------------------------------------------
+
+interface LockOptions {
   retry: number;
   wait: number;
   stale: number;
+  isAlive: (pid: number) => boolean;
+  host: string;
   windows: boolean;
 }
 
-/** False when the lock could not be taken: the caller goes on without it, since the server accepts a double refresh within 10 s. */
-async function acquire(lockPath: string, owner: string, timing: LockTiming): Promise<boolean> {
-  const deadline = performance.now() + timing.wait;
-  for (;;) {
-    try {
-      fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
-      const fd = fs.openSync(lockPath, "wx", 0o600);
-      try {
-        fs.writeSync(fd, owner);
-      } finally {
-        fs.closeSync(fd);
-      }
-      return true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      // Windows answers EPERM or EBUSY while another process is deleting the file.
-      const taken = code === "EEXIST" || (timing.windows && (code === "EPERM" || code === "EBUSY"));
-      if (!taken) return false;
-    }
-    if (isStale(lockPath, timing.stale)) {
-      try {
-        fs.rmSync(lockPath, { force: true });
-      } catch {
-        return false;
-      }
-      continue;
-    }
-    if (performance.now() >= deadline) return false;
-    await sleep(timing.retry);
+interface SeenLock {
+  text: string;
+  ino: number;
+  mtimeMs: number;
+}
+
+/** Signal 0 only asks. EPERM means the process runs as another user. */
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
 }
 
-function isStale(lockPath: string, staleMs: number): boolean {
+/** Takes the lock and returns the text that marks it as ours. */
+async function acquire(lockPath: string, options: LockOptions): Promise<string> {
+  const own = JSON.stringify({ pid: process.pid, started: PROCESS_STARTED, host: options.host, id: randomUUID() });
+  const deadline = performance.now() + options.wait;
   try {
-    // The system clock, not `rt.now()`: it is compared with a time the file system wrote.
-    return Date.now() - fs.statSync(lockPath).mtimeMs > staleMs;
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   } catch {
-    return false;
+    throw cannotLock(lockPath);
+  }
+  for (;;) {
+    if (create(lockPath, own, options.windows)) return own;
+    const seen = look(lockPath);
+    if (seen && isAbandoned(seen, options) && takeAway(lockPath, seen)) continue;
+    if (performance.now() >= deadline) {
+      throw new DiasError("unavailable", "Another dias is still refreshing your sign-in", { hint: "Try again shortly" });
+    }
+    await sleep(options.retry);
   }
 }
 
-/** Removes the lock only if it is still ours: a run longer than the stale limit may have lost it to another process. */
-function release(lockPath: string, owner: string): void {
+function cannotLock(lockPath: string): DiasError {
+  return new DiasError("unavailable", `Can't write ${lockPath}`, {
+    hint: "Check: the folder's permissions, or set DIAS_CONFIG_DIR. Then try again",
+  });
+}
+
+/** False when the lock is taken. */
+function create(lockPath: string, own: string, windows: boolean): boolean {
+  let fd: number;
   try {
-    if (fs.readFileSync(lockPath, "utf8") === owner) fs.rmSync(lockPath, { force: true });
+    fd = fs.openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // Windows answers EPERM or EBUSY while another process is deleting the file.
+    if (code === "EEXIST" || (windows && (code === "EPERM" || code === "EBUSY"))) return false;
+    throw cannotLock(lockPath);
+  }
+  try {
+    fs.writeSync(fd, own);
+  } catch {
+    fs.rmSync(lockPath, { force: true });
+    throw cannotLock(lockPath);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return true;
+}
+
+/** Null when the lock is gone; empty text when it can't be read. */
+function look(lockPath: string): SeenLock | null {
+  try {
+    const { ino, mtimeMs } = fs.statSync(lockPath);
+    let text = "";
+    try {
+      text = fs.readFileSync(lockPath, "utf8");
+    } catch {
+      // Judged by its age.
+    }
+    return { text, ino, mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+/** True when the holder is known to be dead, or the lock is too old. */
+function isAbandoned({ text, mtimeMs }: SeenLock, { stale, isAlive, host }: LockOptions): boolean {
+  const holder = parseJson(text);
+  // A pid says nothing about a process on another machine or in another container.
+  if (isObject(holder) && holder.host === host && Number.isSafeInteger(holder.pid) && Number(holder.pid) > 0) {
+    const pid = Number(holder.pid);
+    if (pid === process.pid ? holder.started !== PROCESS_STARTED : !isAlive(pid)) return true;
+  }
+  // The system clock, not `rt.now()`: it is compared with a time the file system wrote. A lock
+  // from the future means the clock was set back.
+  return Math.abs(Date.now() - mtimeMs) > stale;
+}
+
+/**
+ * Removes the abandoned lock `seen`. Of several processes that saw it, one may already have
+ * replaced it with its own, so the file is moved aside and checked first, and put back if it is
+ * not the one that was seen.
+ */
+function takeAway(lockPath: string, seen: SeenLock): boolean {
+  const aside = `${lockPath}.${randomUUID()}`;
+  try {
+    fs.renameSync(lockPath, aside);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  const moved = look(aside);
+  const same = moved?.text === seen.text && moved.ino === seen.ino && moved.mtimeMs === seen.mtimeMs;
+  try {
+    // Unlike a rename, a link never replaces a lock taken in the meantime.
+    if (!same) fs.linkSync(aside, lockPath);
+  } catch {
+    // The holder lost its lock. Two refreshes this close together get the same answer.
+  }
+  try {
+    fs.rmSync(aside, { force: true });
+  } catch {
+    // A leftover file nobody reads.
+  }
+  return same;
+}
+
+/** Removes the lock only if it is still ours: another process may have taken it over. */
+function release(lockPath: string, own: string): void {
+  try {
+    if (fs.readFileSync(lockPath, "utf8") === own) fs.rmSync(lockPath, { force: true });
   } catch {
     // Already gone.
   }

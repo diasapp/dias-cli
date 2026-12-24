@@ -99,8 +99,12 @@ Same response shape, always with a NEW refresh token: save it before using the a
   or later than that: the grant is revoked.
 - Limits: 10 refreshes per 60 s and 500 per day per grant.
 - **Only `invalid_grant` means "sign in again"** (clear stored credentials, throw
-  `not_signed_in`). On 429, 503, `invalid_client` and network errors keep the stored token
-  and fail the command with `unavailable` / `network` / `rate_limited`.
+  `not_signed_in`), and only when the stored token is still the one that was sent. On 429,
+  503, `invalid_client` and network errors keep the stored token and fail the command with
+  `rate_limited` or `unavailable`. No answer, a 5xx or an unusable 200 is retried once
+  with the same token, inside the 10 second window.
+- Exiting between "refresh sent" and "new pair saved" loses the pair: every exit (Ctrl-C,
+  SIGTERM, SIGHUP, the home screen's quit) waits up to 6 seconds for a refresh under way.
 - Refresh 60 seconds before expiry. Several `dias` processes run at once (agents do this):
   take the cross-process lock, RE-READ the stored credentials (another process may have
   refreshed), refresh only if still needed, save, release.

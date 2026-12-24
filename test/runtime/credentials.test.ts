@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { DiasError } from "../../src/core/errors.ts";
 import type { StoredCredentials } from "../../src/core/types.ts";
 import { createConfigStore } from "../../src/runtime/config.ts";
 import { createCredentialStore } from "../../src/runtime/credentials.ts";
@@ -218,10 +220,102 @@ test("a stale lock is taken over", async () => {
   assert.equal(fs.existsSync(lock), false);
 });
 
-test("after the wait the work runs anyway and leaves the other process's lock", async () => {
-  const { store, lock, dir } = setup({ lock: { retry: 5, wait: 40 } });
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(lock, "someone else");
+/** The lock as another process on this machine writes it. */
+const lockOf = (pid: number, extra = {}) => JSON.stringify({ pid, started: 1, host: "test-mac", id: "other", ...extra });
+
+function locked(text: string, lockDeps: CredentialStoreDeps["lock"] = {}) {
+  const parts = setup({ lock: { retry: 5, wait: 60, ...lockDeps } });
+  fs.mkdirSync(parts.dir, { recursive: true });
+  fs.writeFileSync(parts.lock, text);
+  return parts;
+}
+
+const unavailable = (error: unknown) => error instanceof DiasError && error.code === "unavailable" && Boolean(error.hint);
+
+test("the lock names its holder", async () => {
+  const { store, lock } = setup();
+  await store.withLock(PROD, async () => {
+    const holder = JSON.parse(fs.readFileSync(lock, "utf8"));
+    assert.equal(holder.pid, process.pid);
+    assert.equal(holder.started, Math.round(performance.timeOrigin));
+    assert.equal(holder.host, "test-mac");
+  });
+});
+
+test("a dead holder's lock is taken over at once", async () => {
+  // A process that has really exited, checked with the real `kill(pid, 0)`.
+  const { pid } = spawnSync(process.execPath, ["-e", ""]);
+  const { store, lock, dir } = locked(lockOf(pid), { retry: 5_000 });
+  const started = performance.now();
   assert.equal(await store.withLock(PROD, async () => "ran"), "ran");
-  assert.equal(fs.readFileSync(lock, "utf8"), "someone else");
+  assert.ok(performance.now() - started < 1_000, "no wait");
+  assert.equal(fs.existsSync(lock), false);
+  assert.deepEqual(fs.readdirSync(dir), [], "nothing is left behind");
+});
+
+test("an earlier process with this process's pid is dead too", async () => {
+  const { store } = locked(lockOf(process.pid));
+  assert.equal(await store.withLock(PROD, async () => "ran"), "ran");
+});
+
+test("a lock that stays taken: the work does not run, and the lock is left alone", async () => {
+  const cases: [string, string, CredentialStoreDeps["lock"]?][] = [
+    ["a running process", lockOf(4242), { isAlive: () => true }],
+    ["another machine", lockOf(4242, { host: "elsewhere" }), { isAlive: () => false }],
+    ["an old format", "0b7f5c1e-uuid", { isAlive: () => false }],
+    ["nothing written yet", "", { isAlive: () => false }],
+    ["a pid that is none", lockOf(-1), { isAlive: () => false }],
+  ];
+  for (const [name, text, deps] of cases) {
+    const { store, lock } = locked(text, deps);
+    await assert.rejects(store.withLock(PROD, () => assert.fail("ran")), unavailable, name);
+    assert.equal(fs.readFileSync(lock, "utf8"), text, name);
+  }
+});
+
+test("EPERM means the holder is alive", async (t) => {
+  t.mock.method(process, "kill", () => {
+    throw Object.assign(new Error("not yours"), { code: "EPERM" });
+  });
+  const { store } = locked(lockOf(4242));
+  await assert.rejects(store.withLock(PROD, () => assert.fail("ran")), unavailable);
+});
+
+test("a running but stuck holder loses the lock by age, and can't delete the next one", async () => {
+  const { store: stuck, lock, dir } = setup({ lock: { retry: 5 } });
+  const { store: next } = setup({ dir, lock: { retry: 5, stale: 40 } });
+  let letGo!: () => void;
+  const held = stuck.withLock(PROD, () => new Promise<void>((resolve) => (letGo = resolve)));
+  await next.withLock(PROD, async () => {
+    const text = fs.readFileSync(lock, "utf8");
+    letGo();
+    await held;
+    assert.equal(fs.readFileSync(lock, "utf8"), text, "the stuck holder left it alone");
+  });
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test("release leaves another pid's lock", async () => {
+  const { store, lock } = setup();
+  await store.withLock(PROD, async () => fs.writeFileSync(lock, lockOf(4242)));
+  assert.equal(fs.readFileSync(lock, "utf8"), lockOf(4242));
+});
+
+test("many waiters on one dead lock still run one at a time", async () => {
+  const { dir } = locked(lockOf(4242));
+  let running = 0;
+  const work = async () => {
+    running += 1;
+    assert.equal(running, 1);
+    await sleep(3);
+    running -= 1;
+  };
+  const isAlive = (pid: number) => pid === process.pid;
+  await Promise.all(Array.from({ length: 12 }, () => setup({ dir, lock: { retry: 2, isAlive } }).store.withLock(PROD, work)));
+});
+
+test("a lock that can't be written stops the work, without waiting", async () => {
+  const { dir, store } = setup();
+  fs.writeFileSync(dir, "a file where the folder should be");
+  await assert.rejects(store.withLock(PROD, () => assert.fail("ran")), unavailable);
 });

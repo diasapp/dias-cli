@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DiasError } from "../../src/core/errors.ts";
 import type { CredentialStore, Runtime, SignInOptions, StoredCredentials } from "../../src/core/types.ts";
+import { createConfigStore } from "../../src/runtime/config.ts";
+import { createCredentialStore } from "../../src/runtime/credentials.ts";
 import type { LoopbackOptions } from "../../src/runtime/oauth.ts";
-import { createSession } from "../../src/runtime/session.ts";
+import { createSession, settleRefresh } from "../../src/runtime/session.ts";
 import type { SessionDeps } from "../../src/runtime/session.ts";
 import { fakeRuntime, ME } from "../helpers.ts";
 
@@ -27,7 +32,13 @@ const PAT: StoredCredentials = { kind: "pat", server: PROD, user: ME, token: "di
 function memoryStore(initial: StoredCredentials | null = null) {
   let queue: Promise<unknown> = Promise.resolve();
   const log: string[] = [];
-  const store: CredentialStore & { value: StoredCredentials | null; log: string[]; beforeLock?: () => void } = {
+  const store: CredentialStore & {
+    value: StoredCredentials | null;
+    log: string[];
+    beforeLock?: () => void;
+    /** Set: the lock can't be taken. */
+    refuseLock?: DiasError;
+  } = {
     value: initial,
     log,
     backend: () => "keychain",
@@ -49,6 +60,7 @@ function memoryStore(initial: StoredCredentials | null = null) {
     withLock(_server, fn) {
       const run = queue.then(() => {
         store.beforeLock?.();
+        if (store.refuseLock) throw store.refuseLock;
         return fn();
       });
       queue = run.catch(() => {});
@@ -99,6 +111,7 @@ function setup(
   const opened: string[] = [];
   const session = createSession(rt, store, (line) => warnings.push(line), {
     openBrowser: (_rt, url) => void opened.push(url),
+    refresh: { sleep: async () => {} },
     ...options.deps,
   });
   return { session, store, requests, warnings, opened, paths: () => requests.map((r) => r.path) };
@@ -212,7 +225,7 @@ test("any other refresh failure keeps the sign-in", async () => {
     [() => json(503, { error: "temporarily_unavailable" }), "unavailable"],
     [() => json(401, { error: "invalid_client" }), "unavailable"],
     [() => json(429, { error: "rate_limited" }, { "retry-after": "9" }), "rate_limited"],
-    [() => Promise.reject(new TypeError("fetch failed")), "network"],
+    [() => Promise.reject(new TypeError("fetch failed")), "unavailable"],
   ];
   for (const [token, code] of replies) {
     const { session, store } = setup({ store: memoryStore(EXPIRING), token });
@@ -220,6 +233,141 @@ test("any other refresh failure keeps the sign-in", async () => {
     assert.deepEqual(store.value, EXPIRING);
     assert.equal(await session.source(), "oauth");
   }
+});
+
+const BUSY = new DiasError("unavailable", "Another dias is still refreshing your sign-in", { hint: "Try again shortly" });
+const NEWER: OAuth = { ...FRESH, accessToken: "access-newer", refreshToken: "dias_rt_newer" };
+
+test("without the lock nothing is sent and the sign-in is kept", async () => {
+  const store = memoryStore(EXPIRING);
+  store.refuseLock = BUSY;
+  const { session, requests } = setup({ store });
+  await assert.rejects(session.token(), fails({ code: "unavailable", hint: "Try again shortly" }));
+  assert.deepEqual(requests, []);
+  assert.equal(store.value, EXPIRING);
+  assert.deepEqual(store.log.filter((line) => line !== "load"), []);
+});
+
+test("without the lock, a pair another process stored meanwhile is used", async () => {
+  const store = memoryStore(EXPIRING);
+  store.refuseLock = BUSY;
+  store.beforeLock = () => (store.value = NEWER);
+  const { session, requests } = setup({ store });
+  assert.equal(await session.token(), "access-newer");
+  assert.equal(await session.token(), "access-newer");
+  assert.deepEqual(requests, []);
+});
+
+test("signing in and out still work when the lock can't be taken", async () => {
+  const store = memoryStore();
+  store.refuseLock = BUSY;
+  const { session, paths } = setup({ store });
+  await session.signInWithToken("dias_pat_new");
+  assert.equal((store.value as StoredCredentials | null)?.kind, "pat");
+  assert.deepEqual(await session.signOut(), { cleared: true, revoked: true, envTokenRemains: false });
+  assert.deepEqual(paths(), ["/api/v1/me", "/oauth/revoke"]);
+});
+
+test("a running holder is waited for, then its pair is used without a request", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dias-session-"));
+  const rt = fakeRuntime({ env: { DIAS_CONFIG_DIR: dir, DIAS_NO_KEYCHAIN: "1" } });
+  const store = createCredentialStore(rt, createConfigStore(rt), () => {}, { lock: { retry: 5, isAlive: () => true } });
+  await store.save(EXPIRING);
+  const lock = path.join(dir, "refresh.lock");
+  fs.writeFileSync(lock, JSON.stringify({ pid: 4242, started: 1, host: rt.hostname, id: "other" }));
+  const { session, requests } = setup({ store: store as ReturnType<typeof memoryStore> });
+  const token = session.token();
+  await sleep(40);
+  await store.save(NEWER);
+  fs.rmSync(lock);
+  assert.equal(await token, "access-newer");
+  assert.deepEqual(requests, []);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test("two lost answers keep the sign-in", async () => {
+  const { session, store, requests } = setup({
+    store: memoryStore(EXPIRING),
+    token: () => Promise.reject(new DOMException("timed out", "TimeoutError")),
+  });
+  await assert.rejects(session.token(), fails({ code: "unavailable" }));
+  assert.deepEqual(requests.map((r) => r.form.refresh_token), ["dias_rt_old", "dias_rt_old"]);
+  assert.deepEqual(store.value, EXPIRING);
+});
+
+test("invalid_grant with a newer sign-in stored uses that one and clears nothing", async () => {
+  for (const newer of [NEWER, PAT]) {
+    const store = memoryStore(EXPIRING);
+    const { session } = setup({
+      store,
+      token: () => {
+        store.value = newer;
+        return json(400, { error: "invalid_grant" });
+      },
+    });
+    assert.equal(await session.token(), newer.kind === "pat" ? newer.token : newer.accessToken);
+    assert.equal(store.value, newer);
+    assert.equal(store.log.includes("clear"), false);
+  }
+});
+
+test("a late answer does not overwrite a newer sign-in", async () => {
+  const store = memoryStore(EXPIRING);
+  const { session } = setup({
+    store,
+    token: (...args) => {
+      store.value = NEWER;
+      return issue(...args);
+    },
+  });
+  assert.equal(await session.token(), "access-newer");
+  assert.equal(store.value, NEWER);
+});
+
+test("settleRefresh waits for the save, and only for a request that was sent", async () => {
+  await settleRefresh(10_000);
+  const store = memoryStore(EXPIRING);
+  let answer!: () => void;
+  let sent!: () => void;
+  const asked = new Promise<void>((resolve) => (sent = resolve));
+  const { session } = setup({
+    store,
+    token: async (...args) => {
+      sent();
+      await new Promise<void>((resolve) => (answer = resolve));
+      return issue(...args);
+    },
+  });
+  const token = session.token();
+  await asked;
+  const settled = settleRefresh(10_000).then(() => store.log.at(-1));
+  assert.equal(await Promise.race([settled, sleep(20, "waiting")]), "waiting");
+  answer();
+  assert.equal(await settled, "save");
+  await token;
+});
+
+test("settleRefresh gives up at its limit", async () => {
+  let fail!: (error: Error) => void;
+  let sent!: () => void;
+  const asked = new Promise<void>((resolve) => (sent = resolve));
+  const { session } = setup({
+    store: memoryStore(EXPIRING),
+    token: () => {
+      sent();
+      return new Promise((_, reject) => (fail = reject));
+    },
+  });
+  const token = session.token();
+  await asked;
+  const started = performance.now();
+  await settleRefresh(30);
+  assert.ok(performance.now() - started < 1_000);
+  fail(new Error("over"));
+  await sleep(5);
+  fail(new Error("over"));
+  await assert.rejects(token);
+  await settleRefresh(10_000);
 });
 
 // --- signing in ----------------------------------------------------------------

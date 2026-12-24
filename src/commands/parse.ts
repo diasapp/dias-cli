@@ -205,7 +205,7 @@ export function usageLine(def: CommandDef): string {
     "dias",
     ...def.path,
     ...(def.args ?? []).map(argUsage),
-    ...(def.flags ?? []).map((flag) => `[${flagUsage(flag)}]`),
+    ...(def.flags ?? []).map((flag) => (flag.required ? flagUsage(flag) : `[${flagUsage(flag)}]`)),
   ].join(" ");
 }
 

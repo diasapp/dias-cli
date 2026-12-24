@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { endpoints } from "../../src/core/endpoints.ts";
 import { DiasError } from "../../src/core/errors.ts";
 import type { Runtime } from "../../src/core/types.ts";
+import { LOCK_STALE_MS, LOCK_WAIT_MS } from "../../src/runtime/credentials.ts";
 import {
   buildAuthorizeUrl,
   createPkce,
@@ -12,7 +13,9 @@ import {
   exchangeCode,
   openBrowser,
   randomState,
+  REFRESH_LIMIT_MS,
   refreshTokens,
+  REVOKE_TIMEOUT_MS,
   revokeToken,
   shouldPaste,
   startLoopback,
@@ -174,6 +177,7 @@ function server(reply: Reply) {
 
 const TOKENS = { access_token: "a.b.c", token_type: "Bearer", expires_in: 900, refresh_token: "dias_rt_new", scope: "maps:read" };
 const TOKEN_SET = { accessToken: "a.b.c", accessExpiresAt: 901_000, refreshToken: "dias_rt_new", scope: "maps:read" };
+const NO_WAIT = { sleep: async () => {} };
 const EXCHANGE = { code: "dias_ac_SECRET", verifier: "VERIFIER-SECRET", redirectUri: "http://127.0.0.1:5000/callback" };
 
 test("the three token requests: bodies, headers and results", async () => {
@@ -218,7 +222,7 @@ test("the three token requests: bodies, headers and results", async () => {
 });
 
 test("temporary failures are the same on every token request", async () => {
-  const cases: [Reply, Parameters<typeof fails>[0]][] = [
+  const cases: [Reply, Parameters<typeof fails>[0], refresh?: Parameters<typeof fails>[0]][] = [
     [{ status: 429, body: { error: "rate_limited" }, headers: { "retry-after": "12" } }, { code: "rate_limited", retryAfter: 12, message: "Too many requests. Try again in 12 s." }],
     [{ status: 429, headers: { "retry-after": "200" } }, { code: "rate_limited", retryAfter: 200, message: "Too many requests. Try again in 4 min." }],
     [{ status: 429 }, { code: "rate_limited", retryAfter: undefined }],
@@ -227,12 +231,12 @@ test("temporary failures are the same on every token request", async () => {
     [{ status: 500, body: { error: "invalid_grant" } }, { code: "unavailable" }],
     [{ status: 401, body: { error: "invalid_client" } }, { code: "unavailable" }],
     [{ status: 307, headers: { location: "https://evil.example" } }, { code: "unavailable" }],
-    [new TypeError("fetch failed dias_rt_SECRET"), { code: "network", message: "Can't reach dias.travel" }],
+    [new TypeError("fetch failed dias_rt_SECRET"), { code: "network", message: "Can't reach dias.travel" }, { code: "unavailable", message: "Can't reach dias.travel" }],
   ];
-  for (const [reply, expected] of cases) {
+  for (const [reply, expected, refresh] of cases) {
     const { rt } = server(reply);
     await assert.rejects(exchangeCode(rt, URLS, EXCHANGE), fails(expected));
-    await assert.rejects(refreshTokens(rt, URLS, "dias_rt_SECRET"), fails(expected));
+    await assert.rejects(refreshTokens(rt, URLS, "dias_rt_SECRET", NO_WAIT), fails(refresh ?? expected));
     await assert.rejects(revokeToken(rt, URLS, "dias_rt_SECRET"), fails(expected));
   }
 });
@@ -241,7 +245,7 @@ test("a 200 without tokens is not a sign-in", async () => {
   for (const body of ["<html>", {}, { ...TOKENS, refresh_token: undefined }, { ...TOKENS, expires_in: "900" }]) {
     const { rt } = server({ status: 200, body });
     await assert.rejects(exchangeCode(rt, URLS, EXCHANGE), fails({ code: "unavailable" }));
-    await assert.rejects(refreshTokens(rt, URLS, "dias_rt_SECRET"), fails({ code: "unavailable" }));
+    await assert.rejects(refreshTokens(rt, URLS, "dias_rt_SECRET", NO_WAIT), fails({ code: "unavailable" }));
   }
 });
 
@@ -270,6 +274,78 @@ test("refresh: only invalid_grant means sign in again", async () => {
     fails({ code: "not_signed_in", message: "Your sign-in has ended", hint: "Run: dias login" }),
   );
   await assert.rejects(refuse("invalid_target"), fails({ code: "server_error", details: { oauth_error: "invalid_target" } }));
+});
+
+/** Answers each request with the next handler, and records when it came on a clock only `sleep` and the handlers move. */
+function slowServer(...handlers: ((signal: AbortSignal) => Promise<Response> | Response)[]) {
+  const clock = { now: 1_000 };
+  const sent: { at: number; token: string | null }[] = [];
+  const fetch = (async (_url: string, init: RequestInit) => {
+    sent.push({ at: clock.now, token: new URLSearchParams(String(init.body)).get("refresh_token") });
+    return handlers[sent.length - 1]!(init.signal!);
+  }) as unknown as Runtime["fetch"];
+  const sleep = async (ms: number) => void (clock.now += ms);
+  return { rt: fakeRuntime({ fetch, now: () => clock.now }), clock, sent, deps: { sleep, timeoutMs: 20 } };
+}
+
+const good = () => new Response(JSON.stringify(TOKENS), { status: 200 });
+/** Never answers; the request ends when its timeout aborts it. */
+const hang = (signal: AbortSignal) =>
+  new Promise<Response>((_, reject) => {
+    // `AbortSignal.timeout` does not hold the event loop, and there is no socket here that would.
+    const hold = setInterval(() => {}, 1_000);
+    signal.addEventListener("abort", () => {
+      clearInterval(hold);
+      reject(signal.reason);
+    });
+  });
+
+test("refresh: a lost answer is asked for once more, with the same token", async () => {
+  const lost: ((signal: AbortSignal) => Promise<Response> | Response)[] = [
+    hang,
+    () => Promise.reject(new TypeError("fetch failed")),
+    () => new Response("{}", { status: 503 }),
+    () => new Response("<html>", { status: 200 }),
+  ];
+  for (const first of lost) {
+    const { rt, sent, deps } = slowServer(first, good);
+    const tokens = await refreshTokens(rt, URLS, "dias_rt_SECRET", deps);
+    assert.equal(tokens.refreshToken, "dias_rt_new");
+    assert.equal(tokens.accessExpiresAt, 1_250 + 900_000, "counted from the try that was answered");
+    assert.deepEqual(sent, [
+      { at: 1_000, token: "dias_rt_SECRET" },
+      { at: 1_250, token: "dias_rt_SECRET" },
+    ]);
+  }
+});
+
+test("refresh: two lost answers are `unavailable`, and there is no third try", async () => {
+  const { rt, sent, deps } = slowServer(hang, hang);
+  await assert.rejects(refreshTokens(rt, URLS, "dias_rt_SECRET", deps), fails({ code: "unavailable" }));
+  assert.equal(sent.length, 2);
+});
+
+test("refresh: a clear answer is not asked for again", async () => {
+  for (const [status, error] of [[429, "rate_limited"], [401, "invalid_client"], [400, "invalid_grant"]] as const) {
+    const { rt, sent, deps } = slowServer(() => new Response(JSON.stringify({ error }), { status }));
+    await assert.rejects(refreshTokens(rt, URLS, "dias_rt_SECRET", deps));
+    assert.equal(sent.length, 1, error);
+  }
+});
+
+test("refresh: no second try once the machine has slept through the grace window", async () => {
+  const { rt, sent, deps, clock } = slowServer(() => {
+    clock.now += 60_000;
+    throw new TypeError("fetch failed");
+  });
+  await assert.rejects(refreshTokens(rt, URLS, "dias_rt_SECRET", deps), fails({ code: "unavailable" }));
+  assert.equal(sent.length, 1);
+});
+
+test("the time limits fit inside each other", () => {
+  assert.ok(REFRESH_LIMIT_MS < 9_000, "both tries end inside the server's 10 s");
+  assert.ok(LOCK_STALE_MS >= Math.max(REFRESH_LIMIT_MS, REVOKE_TIMEOUT_MS) + 5_000, "no legitimate holder looks stuck");
+  assert.ok(LOCK_WAIT_MS > LOCK_STALE_MS);
 });
 
 // --- the browser --------------------------------------------------------------

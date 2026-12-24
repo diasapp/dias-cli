@@ -186,6 +186,8 @@ export function createApiClient(
         method: request.method,
         headers,
         body: request.body === undefined ? undefined : JSON.stringify(request.body),
+        // The API never redirects: following one would hand the request's body to another address.
+        redirect: "manual",
         signal,
       });
       const body = parseBody(await response.text());

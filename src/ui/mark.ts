@@ -1,19 +1,23 @@
-// The Dias compass star at 11 pixels: four long points, four short diagonal
-// ones. A terminal cell is twice as tall as it is wide, so two pixel rows share
-// one line through the half blocks, which keeps the pixels square. Only the
-// foreground is coloured: the star sits on whatever background the terminal has.
+// The Dias compass star at 13 pixels: four long points, four short diagonal
+// ones at 0.7 of their length, and a small diamond where they meet, as in the
+// real mark. A terminal cell is twice as tall as it is wide, so two pixel rows
+// share one line through the half blocks, which keeps the pixels square. Only
+// the foreground is coloured: the star sits on whatever background the
+// terminal has.
 const PIXELS = [
-  ".....#.....",
-  ".....#.....",
-  "..#.###.#..",
-  "...#####...",
-  "..#######..",
-  "###########",
-  "..#######..",
-  "...#####...",
-  "..#.###.#..",
-  ".....#.....",
-  ".....#.....",
+  "......#......",
+  "......#......",
+  "......#......",
+  "...#..#..#...",
+  "....#.#.#....",
+  ".....###.....",
+  "#############",
+  ".....###.....",
+  "....#.#.#....",
+  "...#..#..#...",
+  "......#......",
+  "......#......",
+  "......#......",
 ] as const;
 
 export const MARK_WIDTH = PIXELS[0].length;

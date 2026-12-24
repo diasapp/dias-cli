@@ -56,6 +56,17 @@ describe("printResult", () => {
     assert.ok(!rt.out.text().includes("\u001b"));
   });
 
+  it("writes C1 controls, bidi overrides and Unicode line breaks as escapes, with the same value", () => {
+    const title = "a\u0085b\u009bc\u202edcba\u2066e\u2028f\u2029g\u007f";
+    const { rt, out } = setup();
+    printResult(rt, out, "map", { message: title, data: { title } });
+    const line = rt.out.text();
+    assert.doesNotMatch(line, /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/);
+    assert.ok(line.includes("\\u202e") && line.includes("\\u2028") && line.includes("\\u0085"));
+    assert.equal(JSON.parse(line).data.title, title);
+    assert.equal(JSON.parse(line).message, title);
+  });
+
   it("jsonl writes one envelope per row, or one when there are no rows", () => {
     const rows = setup({ format: "jsonl" });
     printResult(rows.rt, rows.out, "search", { message: "2 places", data: {}, rows: [{ ref: "a" }, { ref: "b" }] });
@@ -149,6 +160,22 @@ describe("printError", () => {
       assert.equal(exitCodeFor(code), exit);
     });
   }
+
+  it("never repeats anything shaped like a token, in text or in JSON", () => {
+    const token = `dias_pat_${"b".repeat(66)}`;
+    const error = () =>
+      new DiasError("usage", `Unexpected argument "${token}"`, { hint: `Usage: dias status ${token}`, details: { got: token } });
+
+    const json = setup();
+    printError(json.rt, json.out, "status", error());
+    assert.ok(!json.rt.out.text().includes(token));
+    assert.equal(JSON.parse(json.rt.out.text()).error.message, 'Unexpected argument "[hidden]"');
+
+    const text = setup({}, { tty: true });
+    printError(text.rt, text.out, "status", error());
+    assert.ok(!text.rt.err.text().includes(token));
+    assert.match(text.rt.err.text(), /Unexpected argument "\[hidden\]"/);
+  });
 
   it("reports an unknown thrown value as internal, without its text", () => {
     for (const thrown of [new TypeError("boom at line 3"), "boom", undefined, null]) {

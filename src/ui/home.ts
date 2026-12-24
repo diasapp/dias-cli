@@ -36,7 +36,7 @@ export function headerLines(style: Style, columns: number, info: HomeInfo): stri
   if (columns < SIDE_BY_SIDE) return [...mark, "", ...text.map((line) => ` ${style.truncate(line, columns - 1)}`)];
 
   const left = 1 + MARK_WIDTH + GAP;
-  // Three lines of text beside six rows of mark: they sit around its middle.
+  // Three lines of text beside the taller mark: they sit around its middle.
   const first = Math.floor((mark.length - text.length) / 2);
   return mark.map((row, index) => {
     const line = text[index - first];

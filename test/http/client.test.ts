@@ -483,11 +483,45 @@ describe("retries", () => {
     assert.equal(sent.length, 2);
   });
 
+  it("a write without a key is never repeated: it may already have happened", async () => {
+    for (const first of [broken, offline]) {
+      for (const run of [
+        (api: ApiClient) => api.deleteMap(ID),
+        (api: ApiClient) => api.updateMap(ID, { title: "A" }),
+        (api: ApiClient) => api.removeItems(ID, { items: ["city/kyoto"] }),
+      ]) {
+        const { api, sent, sleeps } = setup([first()]);
+        await failure(run(api));
+        assert.equal(sent.length, 1);
+        assert.deepEqual(sleeps, []);
+        assert.equal(sent[0]!.headers["Idempotency-Key"], undefined);
+      }
+    }
+  });
+
   it("a refresh and a retry can both happen in one call", async () => {
     const { api, sent } = setup([broken(), fail(401, { code: "invalid_token", message: "x" }), ok({})]);
     await api.createMap({ title: "A" });
     assert.equal(new Set(sent.map((s) => s.headers["Idempotency-Key"])).size, 1);
     assert.equal(sent.length, 3);
+  });
+});
+
+describe("redirects", () => {
+  it("are not followed: the answer is an error and nothing is sent anywhere else", async () => {
+    const redirects: unknown[] = [];
+    const rt = fakeRuntime({
+      fetch: async (_input, init) => {
+        redirects.push(init?.redirect);
+        return new Response(null, { status: 307, headers: { Location: "https://elsewhere.example/api/v1/me" } });
+      },
+    });
+    const api = createApiClient(rt, fakeSession({ token: async () => TOKEN }), createOutput(rt, NO_GLOBALS), {
+      sleep: async () => {},
+    });
+    const error = await failure(api.addItems(ID, { items: [{ ref: "city/kyoto" }] }));
+    assert.deepEqual(redirects, ["manual"]);
+    assert.equal(error.status, 307);
   });
 });
 

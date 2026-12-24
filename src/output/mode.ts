@@ -7,6 +7,11 @@ const AGENT_VARIABLES = ["CLAUDECODE", "CODEX_SANDBOX", "CURSOR_AGENT", "GEMINI_
 // whatever follows "Bearer" (an invalid header value is quoted in fetch errors).
 const SECRETS = /dias_(?:pat|rt|ac)_[\w-]+|\beyJ[\w-]+\.[\w-]+\.[\w-]*|(?<=\bBearer\s+)[^\s"']+/gi;
 
+/** Text that may quote what someone typed or what a library reported, with anything shaped like a credential taken out. */
+export function hideSecrets(text: string): string {
+  return text.replace(SECRETS, "[hidden]");
+}
+
 export function detectAgent(env: Runtime["env"]): boolean {
   return AGENT_VARIABLES.some((name) => Boolean(env[name]));
 }
@@ -40,7 +45,7 @@ export function createOutput(rt: Runtime, globals: GlobalFlags): Output {
     notice: write,
     debug(line) {
       // Callers never pass a token; the mask covers stacks and messages written by libraries.
-      if (globals.debug) write(`debug: ${line.replace(SECRETS, "[hidden]")}`);
+      if (globals.debug) write(`debug: ${hideSecrets(line)}`);
     },
   };
 }

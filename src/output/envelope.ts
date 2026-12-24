@@ -1,5 +1,6 @@
 import { DiasError, EXIT, exitCodeFor, isDiasError } from "../core/errors.ts";
 import type { CommandResult, Output, Runtime } from "../core/types.ts";
+import { hideSecrets } from "./mode.ts";
 import { cleanText, colorDepth, createStyle, stripAnsi } from "./style.ts";
 
 export const ENVELOPE_VERSION = 1;
@@ -15,6 +16,18 @@ function cleanBlock(text: string): string {
     .join("");
 }
 
+/**
+ * One line of JSON. `JSON.stringify` leaves C1 controls, bidi overrides and the
+ * Unicode line breaks as they are, and a terminal or a line reader may act on
+ * them, so they are written as escapes: the decoded value is the same.
+ */
+function jsonLine(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 function isAbort(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
@@ -27,7 +40,7 @@ export function printResult(rt: Runtime, out: Output, command: string, result: C
     const documents = out.mode === "jsonl" && result.rows ? result.rows : [result.data];
     for (const data of documents) {
       const envelope = { ok: true, v: ENVELOPE_VERSION, command, data: data ?? null, message: result.message };
-      rt.stdout.write(`${JSON.stringify(envelope)}\n`);
+      rt.stdout.write(`${jsonLine(envelope)}\n`);
     }
   }
   return result.exitCode ?? EXIT.ok;
@@ -45,12 +58,14 @@ export function printError(rt: Runtime, out: Output, command: string, error: unk
     out.debug(error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error));
   }
 
+  // An error may quote what was typed (`Unexpected argument "…"`), and a token is sometimes
+  // typed where it doesn't belong: nothing shaped like one is repeated.
   if (out.mode === "text") {
-    rt.stderr.write(`${cleanBlock(failure.message)}\n`);
+    rt.stderr.write(`${hideSecrets(cleanBlock(failure.message))}\n`);
     if (failure.hint) {
       // `--no-color` reaches this function only as an uncoloured `out.style`.
       const style = createStyle(colorDepth(rt, rt.stderr, out.style.depth === 0));
-      rt.stderr.write(`${style.dim(cleanBlock(failure.hint))}\n`);
+      rt.stderr.write(`${style.dim(hideSecrets(cleanBlock(failure.hint)))}\n`);
     }
   } else {
     const { code: _code, message: _message, ...details } = failure.details ?? {};
@@ -66,7 +81,7 @@ export function printError(rt: Runtime, out: Output, command: string, error: unk
         ...details,
       },
     };
-    rt.stdout.write(`${JSON.stringify(envelope)}\n`);
+    rt.stdout.write(`${hideSecrets(jsonLine(envelope))}\n`);
   }
   return exitCodeFor(failure.code);
 }

@@ -70,6 +70,7 @@ const ENVIRONMENT = [
   { name: "DIAS_TOKEN", description: "A personal access token, used before any stored sign-in" },
   { name: "DIAS_API_URL", description: "Another Dias server" },
   { name: "DIAS_CONFIG_DIR", description: "Where the CLI keeps its files" },
+  { name: "DIAS_NO_KEYCHAIN", description: "Keep the sign-in in a private file, not the system keychain" },
   { name: "NO_COLOR", description: "Print without colour" },
 ] as const;
 
@@ -81,6 +82,7 @@ function flagJson(flag: FlagSpec) {
     ...(flag.value ? { value: flag.value } : {}),
     description: flag.description,
     ...(flag.choices ? { choices: [...flag.choices] } : {}),
+    ...(flag.required ? { required: true } : {}),
   };
 }
 

@@ -81,6 +81,26 @@ export function displayWidth(text: string): number {
   return width;
 }
 
+/**
+ * The terminal rows `text` takes at `columns`. A wide character that doesn't fit
+ * the end of a row moves whole to the next one, so this can be more than the
+ * width divided by the columns.
+ */
+export function wrappedRows(text: string, columns: number): number {
+  const wide = Math.max(1, columns);
+  let rows = 1;
+  let column = 0;
+  for (const { segment } of segmenter.segment(stripAnsi(text))) {
+    const width = graphemeWidth(segment);
+    if (column + width > wide && column > 0) {
+      rows += 1;
+      column = 0;
+    }
+    column += width;
+  }
+  return rows;
+}
+
 export function cleanText(text: string): string {
   return stripAnsi(text).replace(CONTROLS, " ").replace(/\s+/g, " ").trim();
 }

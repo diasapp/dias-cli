@@ -35,6 +35,8 @@ export interface Key {
 const ESC = "\u001b";
 const PASTE_START = `${ESC}[200~`;
 const PASTE_END = `${ESC}[201~`;
+/** How long an unfinished paste is waited for before what has arrived is taken as the paste. */
+const PASTE_WAIT_MS = 1000;
 // eslint-disable-next-line no-control-regex
 const CSI = /^\u001b\[([0-9;?]*)[ -/]*([@-~])/;
 // eslint-disable-next-line no-control-regex
@@ -104,9 +106,9 @@ export function createKeyDecoder(emit: (key: Key) => void, escapeDelayMs = 40): 
     // Any other half sequence is dropped.
   };
 
-  const wait = () => {
+  const wait = (ms = escapeDelayMs) => {
     stopTimer();
-    timer = setTimeout(timedOut, escapeDelayMs);
+    timer = setTimeout(timedOut, ms);
   };
 
   const drain = () => {
@@ -115,7 +117,9 @@ export function createKeyDecoder(emit: (key: Key) => void, escapeDelayMs = 40): 
       if (first === ESC) {
         if (buffer.startsWith(PASTE_START)) {
           const end = buffer.indexOf(PASTE_END, PASTE_START.length);
-          if (end === -1) return wait();
+          // A paste can arrive in pieces with pauses between them (a slow link): ending it early
+          // would turn the rest, its line breaks included, into keys.
+          if (end === -1) return wait(PASTE_WAIT_MS);
           key("paste", buffer.slice(PASTE_START.length, end));
           buffer = buffer.slice(end + PASTE_END.length);
           continue;
@@ -128,7 +132,8 @@ export function createKeyDecoder(emit: (key: Key) => void, escapeDelayMs = 40): 
           continue;
         }
         if (buffer.length === 1 || CSI_PREFIX.test(buffer)) return wait();
-        const next = buffer[1] ?? "";
+        // A whole character: an emoji is two code units.
+        const next = String.fromCodePoint(buffer.codePointAt(1) ?? 0);
         if (next === "O") {
           if (buffer.length < 3) return wait();
           const name = ARROWS[buffer[2] ?? ""];
@@ -142,7 +147,7 @@ export function createKeyDecoder(emit: (key: Key) => void, escapeDelayMs = 40): 
           continue;
         }
         // Escape then a character is Option or Alt with that key.
-        buffer = buffer.slice(2);
+        buffer = buffer.slice(1 + next.length);
         if (next === "b") key("word-left");
         else if (next === "f") key("word-right");
         else if (next === "\u007f" || next === "\b") key("ctrl-w");

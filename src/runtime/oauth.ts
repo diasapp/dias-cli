@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { CLIENT_ID, SCOPES } from "../core/endpoints.ts";
 import type { Endpoints } from "../core/endpoints.ts";
 import { DiasError } from "../core/errors.ts";
@@ -15,6 +16,20 @@ import { isObject } from "./config.ts";
 const LOGIN_HINT = "Run: dias login";
 const REQUEST_TIMEOUT_MS = 15_000;
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * A refresh is asked at most twice with the same token. The server answers a repeat with the same
+ * successor for 10 s after it rotated, and revokes the grant after that, so the second try has to
+ * be sent early: `RETRY_BY + PAUSE + TIMEOUT` bounds the whole refresh.
+ */
+const REFRESH_TIMEOUT_MS = 4_000;
+const REFRESH_PAUSE_MS = 250;
+/** No second try later than this after the first: the machine may have slept in between. */
+const REFRESH_RETRY_BY_MS = 4_500;
+/** The longest a refresh request can take, both tries included. */
+export const REFRESH_LIMIT_MS = REFRESH_RETRY_BY_MS + REFRESH_PAUSE_MS + REFRESH_TIMEOUT_MS;
+/** Short because signing out holds the refresh lock. */
+export const REVOKE_TIMEOUT_MS = 8_000;
 
 // ---------------------------------------------------------------------------
 // The authorize URL
@@ -229,7 +244,7 @@ p { margin: 0; }
 </style>
 </head>
 <body>
-<svg viewBox="-100 -100 200 200" aria-hidden="true"><polygon fill="#FF4F00" points="${STAR_POINTS}"/></svg>
+<svg viewBox="-100 -100 200 200" aria-hidden="true"><polygon fill="currentColor" points="${STAR_POINTS}"/></svg>
 <h1>${heading}</h1>
 <p>${line}</p>
 </body>
@@ -286,6 +301,7 @@ async function postForm(
   endpoints: Endpoints,
   url: string,
   fields: Record<string, string>,
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<FormResponse> {
   try {
     const response = await rt.fetch(url, {
@@ -294,7 +310,7 @@ async function postForm(
       body: new URLSearchParams(fields).toString(),
       // A 307 would send the code or token on to wherever it points.
       redirect: "manual",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
     let body: unknown;
@@ -378,27 +394,60 @@ export async function exchangeCode(rt: RequestRuntime, endpoints: Endpoints, par
   });
 }
 
-/** `not_signed_in` means the grant is over; after any other error the refresh token is still good. */
+/** What tests replace to run without waiting. */
+export interface RefreshDeps {
+  sleep?: (ms: number) => Promise<unknown>;
+  timeoutMs?: number;
+}
+
+/**
+ * `not_signed_in` means the server refused this refresh token; after any other error it may still
+ * be good. An answer that got lost is asked for once more, because the server may have rotated.
+ */
 export async function refreshTokens(
   rt: RequestRuntime,
   endpoints: Endpoints,
   refreshToken: string,
+  deps: RefreshDeps = {},
 ): Promise<TokenSet> {
-  const askedAt = rt.now();
-  const response = await postForm(rt, endpoints, endpoints.token, {
-    grant_type: "refresh_token",
-    client_id: CLIENT_ID,
-    refresh_token: refreshToken,
-    resource: endpoints.resource,
-  });
-  const tokens = readTokens(response, askedAt);
-  if (tokens) return tokens;
-  const temporary = temporaryFailure(response);
-  if (temporary) throw temporary;
-  if (response.body.error === "invalid_grant") {
-    throw new DiasError("not_signed_in", "Your sign-in has ended", { hint: LOGIN_HINT, status: response.status });
+  const { sleep = delay, timeoutMs = REFRESH_TIMEOUT_MS } = deps;
+  const startedAt = rt.now();
+  for (let first = true; ; first = false) {
+    const askedAt = rt.now();
+    let response: FormResponse | null;
+    try {
+      response = await postForm(
+        rt,
+        endpoints,
+        endpoints.token,
+        {
+          grant_type: "refresh_token",
+          client_id: CLIENT_ID,
+          refresh_token: refreshToken,
+          resource: endpoints.resource,
+        },
+        timeoutMs,
+      );
+    } catch {
+      response = null;
+    }
+    const tokens = response && readTokens(response, askedAt);
+    if (tokens) return tokens;
+    // A 5xx counts as lost: the server rotates before it signs the new access token.
+    const lost = !response || response.status >= 500 || response.status === 200;
+    if (!lost || !first || rt.now() - startedAt > REFRESH_RETRY_BY_MS) throw refreshFailure(response, endpoints);
+    await sleep(REFRESH_PAUSE_MS);
   }
-  throw new DiasError("server_error", "Couldn't refresh your sign-in", {
+}
+
+function refreshFailure(response: FormResponse | null, endpoints: Endpoints): DiasError {
+  if (!response) return new DiasError("unavailable", unreachable(endpoints.server).message, { hint: "Try again shortly" });
+  const temporary = temporaryFailure(response);
+  if (temporary) return temporary;
+  if (response.body.error === "invalid_grant") {
+    return new DiasError("not_signed_in", "Your sign-in has ended", { hint: LOGIN_HINT, status: response.status });
+  }
+  return new DiasError("server_error", "Couldn't refresh your sign-in", {
     status: response.status,
     details: { oauth_error: oauthErrorCode(response.body.error) },
   });
@@ -406,7 +455,7 @@ export async function refreshTokens(
 
 /** Ends the grant of a refresh token, or a personal access token. Throws unless the server confirmed it. */
 export async function revokeToken(rt: RequestRuntime, endpoints: Endpoints, token: string): Promise<void> {
-  const response = await postForm(rt, endpoints, endpoints.revoke, { token, client_id: CLIENT_ID });
+  const response = await postForm(rt, endpoints, endpoints.revoke, { token, client_id: CLIENT_ID }, REVOKE_TIMEOUT_MS);
   if (response.status === 200) return;
   throw (
     temporaryFailure(response) ??

@@ -164,7 +164,7 @@ test("commands prints the whole tree", async () => {
   assert.ok(data.global_flags.some((flag) => flag.name === "no-input"));
   assert.deepEqual(
     data.environment.map((variable) => variable.name),
-    ["DIAS_TOKEN", "DIAS_API_URL", "DIAS_CONFIG_DIR", "NO_COLOR"],
+    ["DIAS_TOKEN", "DIAS_API_URL", "DIAS_CONFIG_DIR", "DIAS_NO_KEYCHAIN", "NO_COLOR"],
   );
   assert.deepEqual(JSON.parse(result.lines?.join("\n") ?? ""), data);
   assert.deepEqual((await run("help")).data, data);

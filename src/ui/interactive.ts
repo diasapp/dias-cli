@@ -7,13 +7,15 @@ import { candidateRef, candidateRow, type Candidate } from "../commands/places.t
 import { plural } from "../commands/shared.ts";
 import { API_LIMITS, type ApiMap } from "../contract/client-api.ts";
 import { DiasError, isDiasError } from "../core/errors.ts";
-import type { CommandContext, FocusedMap, Identity, PickOption } from "../core/types.ts";
+import type { CommandContext, FocusedMap, Identity, Output, PickOption, Prompter } from "../core/types.ts";
+import { hideSecrets } from "../output/mode.ts";
 import { openBrowser } from "../runtime/oauth.ts";
 import { boxLines, headerLines, HOME_COMMANDS, shortcutLines, type HomeInfo } from "./home.ts";
 import { LineBuffer, splitWords } from "./line.ts";
+import { secretLabel } from "./prompt.ts";
 import { Screen } from "./screen.ts";
 import { terminalFor } from "./term.ts";
-import { Interrupted, pickList, readLine, withStatus } from "./widgets.ts";
+import { confirmLine, Interrupted, pickList, readLine, withStatus } from "./widgets.ts";
 
 interface State {
   signedIn: boolean;
@@ -28,13 +30,11 @@ const SEARCH_RESULTS = 8;
 const SUGGESTIONS = 6;
 /** Config key: how many places the map in focus had when dias last saw it. */
 const PLACES_KEY = "focus_places";
-/** How long the first header waits for a place count it has never seen. */
-const HEADER_WAIT_MS = 700;
 const QUIT_WORDS = new Set(["quit", "exit", "/quit", "/exit", "/q"]);
 
 /** Help and error text names shell commands; in here the same command starts with a slash. */
 function inHome(text: string): string {
-  return text.replace(/\b(Run|Try|More|Next): dias /g, "$1: /");
+  return text.replace(/\b(Run|Try|More|Next|Usage|Did you mean): dias /g, "$1: /");
 }
 
 export async function runInteractive(ctx: CommandContext): Promise<number> {
@@ -46,9 +46,9 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   /** Redraws the prompt while it is up. */
   let redraw: (() => void) | null = null;
 
-  // The header is printed once, before anything is fetched, so the number of
-  // places on the map in focus comes from the last time dias saw it.
-  const placesSeen = (): number | null => {
+  // The header is printed before anything is fetched, so the number of places
+  // on the map in focus comes from the last time dias saw it.
+  const placesSeen =(): number | null => {
     if (state.map) return state.map.counts.items;
     const seen = config.get<{ map_id?: unknown; places?: unknown }>(PLACES_KEY);
     return seen && seen.map_id === state.focus?.map_id && typeof seen.places === "number" ? seen.places : null;
@@ -74,6 +74,53 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   const title = () => style.clean(state.map?.title ?? state.focus?.title ?? "");
 
   const say = (lines: string[]) => screen.commit(lines);
+  /** One empty line between one turn and the next, never two. */
+  const gap = () => {
+    if (!screen.endsBlank) say([""]);
+  };
+
+  // -------------------------------------------------------------------------
+  // The header. It stays where it was printed, and is rewritten there for as
+  // long as it is still on screen, so it always names the account and the map.
+  // -------------------------------------------------------------------------
+
+  let headerCount = 0;
+  let shown = "";
+  let shownAccount = "";
+  /** A finished sign-in's lines (its link, its code), as places in what the screen remembers: [from, to). */
+  let transcript: [number, number] | null = null;
+
+  const headerKey = () => JSON.stringify(info());
+  const accountKey = () => `${state.signedIn}:${state.identity?.id ?? ""}`;
+  const header = () => [...headerLines(style, term.columns(), info()), ""];
+
+  const printHeader = () => {
+    // --debug writes past the screen, so what is above can't be found again.
+    if (!ctx.globals.debug) screen.mark();
+    const lines = header();
+    headerCount = lines.length;
+    shown = headerKey();
+    shownAccount = accountKey();
+    say(lines);
+  };
+
+  /** Brings the header up to date: where it stands while it is on screen, as a new one when the account changed. */
+  const syncHeader = () => {
+    const drop = transcript;
+    transcript = null;
+    if (headerKey() === shown && !drop) return;
+    const lines = header();
+    const count = headerCount;
+    const rewritten = screen.rewrite((kept) => {
+      const rest = drop ? [...kept.slice(count, drop[0]), ...kept.slice(drop[1])] : kept.slice(count);
+      return [...lines, ...rest];
+    });
+    if (rewritten) {
+      headerCount = lines.length;
+      shown = headerKey();
+      shownAccount = accountKey();
+    } else if (accountKey() !== shownAccount) printHeader();
+  };
 
   /** What is known without the network: the account and the map in focus. */
   const loadLocal = async () => {
@@ -95,7 +142,11 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     return state.identity;
   };
 
+  /** Counts what this screen did to the map in focus (an add, a command, a switch). */
+  let mapChanges = 0;
+
   /** The account and the map as the server has them now. Never fails: the header just stays as it is. */
+  // It may land at any time, so the header is only brought up to date while the prompt is up.
   const refresh = async () => {
     try {
       if (!state.signedIn) return;
@@ -103,9 +154,11 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
       state.focus ??= config.focus(session.server, me.id);
       if (!state.focus) return;
       const focus = state.focus;
+      const asked = mapChanges;
       try {
         const map = await api.map(focus.map_id);
-        if (state.focus?.map_id !== map.id) return;
+        // An answer that was on its way while the map changed here is older than what is shown.
+        if (state.focus?.map_id !== map.id || asked !== mapChanges) return;
         state.map = map;
         rememberPlaces(map);
         if (map.title !== focus.title || map.ref !== focus.ref) setFocus(me, map);
@@ -119,11 +172,15 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     } catch {
       // Offline, or the sign-in has ended: the next thing the member does reports it.
     } finally {
-      redraw?.();
+      if (redraw) {
+        syncHeader();
+        redraw();
+      }
     }
   };
 
   const setFocus = (me: Identity, map: ApiMap) => {
+    mapChanges += 1;
     state.focus = { map_id: map.id, ref: map.ref, title: map.title };
     state.map = map;
     config.setFocus(session.server, me.id, state.focus);
@@ -178,7 +235,9 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     const draw = () => {
       const columns = term.columns();
       const { visible, cursorCol } = buffer.view(columns - 3);
-      screen.render(boxLines(style, columns, { visible, cursorCol, placeholder: placeholder(), below: below() }));
+      // A frame taller than the window scrolls and can't be repainted from its top.
+      const under = below().slice(0, Math.max(0, term.rows() - 3));
+      screen.render(boxLines(style, columns, { visible, cursorCol, placeholder: placeholder(), below: under }));
     };
 
     return new Promise((resolve) => {
@@ -253,14 +312,23 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   // -------------------------------------------------------------------------
 
   /** Ctrl-C while a command runs leaves the home screen. */
-  const untilInterrupted = async <T>(work: Promise<T>): Promise<T> => {
+  const untilInterrupted = async <T>(start: () => Promise<T>): Promise<T> => {
     let interrupt: (error: Interrupted) => void = () => {};
     const interrupted = new Promise<never>((_, reject) => {
       interrupt = reject;
     });
+    // Listening before the command starts: a prompt it opens straight away must end up above this.
     const offKey = term.onKey((key) => {
       if (key.name === "ctrl-c") interrupt(new Interrupted());
     });
+    interrupted.catch(() => {});
+    let work: Promise<T>;
+    try {
+      work = start();
+    } catch (error) {
+      offKey();
+      throw error;
+    }
     work.catch(() => {});
     try {
       return await Promise.race([work, interrupted]);
@@ -271,8 +339,24 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
 
   const status = <T>(text: string, work: Promise<T>) => withStatus(term, screen, style, text, work);
 
-  /** Runs a dias command line and prints what it returns. */
-  const run = async (argv: string[]) => {
+  // While the home screen is up, everything that is said or asked goes through its
+  // one screen, the runtime's own warnings included (they reach `ctx.out` by name),
+  // so the screen always knows what is on it.
+  const plainOut = { progress: ctx.out.progress, warn: ctx.out.warn, notice: ctx.out.notice };
+  const routeOut = () =>
+    Object.assign(ctx.out, {
+      progress: (line: string) => say([style.dim(line)]),
+      warn: (line: string) => say([line]),
+      notice: (line: string) => say([line]),
+    } satisfies Pick<Output, "progress" | "warn" | "notice">);
+  const homePrompter: Prompter = {
+    confirm: (question) => confirmLine(term, screen, style, question),
+    pick: (pickTitle, options) => pickList(term, screen, { title: pickTitle, options, style }),
+    input: (label) => readLine(term, screen, style, label, { mask: secretLabel(label) }),
+  };
+
+  /** Runs a dias command line and returns what it gives back. */
+  const run = async (argv: string[], through: { out?: Output; prompter?: Prompter } = {}) => {
     const parsed = parseArgv(argv, ctx.commands);
     let def = parsed.command;
     let input = parsed.input;
@@ -286,9 +370,12 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     // A context of its own: the command's `--map` and `--yes` end with it.
     const child: CommandContext = {
       ...ctx,
+      out: through.out ?? ctx.out,
+      prompter: through.prompter ?? homePrompter,
       globals: { ...ctx.globals, map: parsed.globals.map, yes: parsed.globals.yes },
     };
-    const result = await untilInterrupted(def.run(child, input));
+    const chosen = def;
+    const result = await untilInterrupted(() => chosen.run(child, input));
     return { def, result };
   };
 
@@ -296,8 +383,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
 
   const chooseMap = async () => {
     needSignIn();
-    const me = await identity();
-    const maps = await status("Loading your maps…", api.maps());
+    const [me, maps] = await status("Loading your maps…", Promise.all([identity(), api.maps()]));
     const options: PickOption[] = maps.map((map) => ({
       label: map.title,
       detail: [map.role === "owner" ? "" : `@${map.owner.username}`, plural(map.counts.items, "place"), map.visibility]
@@ -324,10 +410,52 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   };
 
   const signIn = async () => {
-    const done = await run(["login"]);
-    if (done) say([style.ok(done.result.message)]);
+    // The sign-in link is on screen only while it may be needed: once the browser has answered it goes.
+    let link: string[] = [];
+    const pasted: { lines: [number, number] | null } = { lines: null };
+    const showLink = () => {
+      if (link.length > 0) screen.render({ lines: link, wrap: true });
+    };
+    const out: Output = {
+      ...ctx.out,
+      notice: (line) => {
+        link.push(line);
+        showLink();
+      },
+    };
+    // A code has to be pasted next to its link, so there the link stays until the sign-in is done.
+    const prompter: Prompter = {
+      ...homePrompter,
+      input: async (label) => {
+        const lines = link;
+        link = [];
+        const at = screen.marked;
+        if (lines.length > 0) say(lines);
+        const value = await homePrompter.input(label);
+        const end = screen.marked;
+        if (at !== null && end !== null) pasted.lines = [at, end];
+        return value;
+      },
+    };
+    const offResize = term.onResize(showLink);
+    let done: Awaited<ReturnType<typeof run>>;
+    try {
+      done = await run(["login"], { out, prompter });
+    } finally {
+      offResize();
+      link = [];
+      screen.clear();
+    }
+    const to = screen.marked;
     await loadLocal();
-    if (state.signedIn && !state.focus) await chooseMap();
+    if (!done || !state.signedIn) return;
+    // The old header has scrolled away: a new one, which the map picked next fills in.
+    if (to === null) printHeader();
+    else transcript = pasted.lines;
+    say([style.ok(style.clean(done.result.message))]);
+    // Before the map list: a long one would push the header and the link out of reach.
+    syncHeader();
+    if (!state.focus) await chooseMap();
   };
 
   const openMap = async () => {
@@ -346,10 +474,18 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
       if (word === "map") return chooseMap();
       if (word === "open") return openMap();
       if (word === "login") return signIn();
-      if (word === "show") words.splice(0, 1, "map", "show");
     }
-    const done = await run(words);
-    if (done) print(done.result.lines ?? [done.result.message]);
+    if (words[0] === "show") words.splice(0, 1, "map", "show");
+    // The terminal is the home screen's: a command reading stdin would wait on it for ever.
+    if (words.includes("-")) throw new DiasError("usage", "There is no stdin to read in here", { hint: "Use --file <file>" });
+    try {
+      const done = await run(words);
+      if (done) print(done.result.lines ?? [style.clean(done.result.message)]);
+    } finally {
+      // The command may have renamed, switched or removed the map: ask again.
+      mapChanges += 1;
+      state.map = null;
+    }
   };
 
   const place = async (query: string) => {
@@ -399,6 +535,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     const item = outcome.data.items[0];
     const on = style.clean(map.title);
     if (item?.status === "added") {
+      mapChanges += 1;
       state.map = { ...map, counts: { ...map.counts, items: map.counts.items + 1 } };
       rememberPlaces(state.map);
       return say([style.ok(`${name} added to ${on}`)]);
@@ -417,23 +554,32 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
     } else if (QUIT_WORDS.has(text.toLowerCase())) {
       return false;
     } else {
-      state.history.push(text);
-      say([style.dim(">") + " " + style.clean(text)]);
+      // A token typed here by mistake is not repeated, on screen or in the history.
+      const typed = hideSecrets(text);
+      state.history.push(typed);
+      say([style.dim(">") + " " + style.clean(typed)]);
       if (text.startsWith("/")) await command(text.slice(1));
+      // A token is not a place: it is not sent as a search.
+      else if (typed !== text) say(["That looks like a token, so it was not searched for"]);
       else await place(text);
     }
-    say([""]);
+    gap();
     return true;
   };
 
   const report = (error: unknown) => {
     if (!isDiasError(error)) {
       ctx.out.debug(error instanceof Error ? (error.stack ?? error.message) : String(error));
-      return say(["Something went wrong in dias", style.dim("Run dias with --debug and report it"), ""]);
+      say(["Something went wrong in dias", style.dim("Run dias with --debug and report it")]);
+      return gap();
     }
     const hint =
       error.code === "not_signed_in" ? "Type /login" : error.code === "no_focused_map" ? "Type /map" : error.hint;
-    say([style.clean(error.message), ...(hint ? [style.dim(inHome(style.clean(hint)))] : []), ""]);
+    say([
+      style.clean(hideSecrets(error.message)),
+      ...(hint ? [style.dim(inHome(style.clean(hideSecrets(hint))))] : []),
+    ]);
+    gap();
   };
 
   // -------------------------------------------------------------------------
@@ -442,6 +588,7 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
   const restore = () => term.restore();
   process.once("exit", restore);
   term.acquire();
+  routeOut();
   try {
     await loadLocal();
     // A token from the environment names no account until the server is asked.
@@ -451,14 +598,9 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
       });
       await loadLocal();
     }
-    const fresh = refresh();
-    // The first time a map is in focus there is no count to show yet: give the server a moment.
-    if (state.focus && placesSeen() === null) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([fresh, new Promise((resolve) => (timer = setTimeout(resolve, HEADER_WAIT_MS)))]);
-      clearTimeout(timer);
-    }
-    say([...headerLines(style, term.columns(), info()), ""]);
+    printHeader();
+    // What the server says now reaches the header when it lands.
+    void refresh();
     for (;;) {
       const text = await prompt();
       if (text === null) break;
@@ -471,8 +613,14 @@ export async function runInteractive(ctx: CommandContext): Promise<number> {
         report(error);
       }
       await loadLocal();
+      syncHeader();
+      if (state.signedIn && state.focus && !state.map) void refresh();
     }
+  } catch (error) {
+    // Ctrl-C during a wait before the prompt is up.
+    if (!(error instanceof Interrupted)) throw error;
   } finally {
+    Object.assign(ctx.out, plainOut);
     screen.clear();
     term.release();
     process.off("exit", restore);

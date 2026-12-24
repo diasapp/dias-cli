@@ -31,7 +31,7 @@ import {
   unavailable,
   unreachable,
 } from "./oauth.ts";
-import type { Loopback, TokenSet } from "./oauth.ts";
+import type { Loopback, RefreshDeps, TokenSet } from "./oauth.ts";
 
 type OAuthCredentials = Extract<StoredCredentials, { kind: "oauth" }>;
 
@@ -45,6 +45,91 @@ const PAT_HINT = "Create one in Dias Settings, Personal access tokens";
 export interface SessionDeps {
   openBrowser?: (rt: Runtime, url: string) => void;
   startLoopback?: typeof startSystemLoopback;
+  refresh?: RefreshDeps;
+}
+
+// ---------------------------------------------------------------------------
+// Leaving the process
+// ---------------------------------------------------------------------------
+
+/**
+ * Refreshes of this process whose request was sent and whose new pair is not saved yet. Exiting
+ * then loses the pair, and the next run's use of the spent token can end the sign-in.
+ */
+let unsettled = 0;
+const whenSettled = new Set<() => void>();
+/** Set once the process is about to exit. */
+let leaving = false;
+
+function refreshSent(): () => void {
+  unsettled += 1;
+  return () => {
+    unsettled -= 1;
+    if (unsettled === 0) for (const settled of [...whenSettled]) settled();
+  };
+}
+
+/** Resolves when no refresh is between "sent" and "saved" in this process, or after `limitMs`. */
+export function settleRefresh(limitMs: number): Promise<void> {
+  if (unsettled === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      whenSettled.delete(done);
+      resolve();
+    };
+    const timer = setTimeout(done, limitMs);
+    whenSettled.add(done);
+  });
+}
+
+/**
+ * Passes a result on, except while the process is leaving: then it never settles, so a command
+ * that was interrupted during a refresh sends nothing more and prints nothing.
+ */
+async function unlessLeaving<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } finally {
+    if (leaving) await new Promise<never>(() => {});
+  }
+}
+
+/** Below the 10 s in which the server still accepts the spent token, so the next run can recover. */
+const LEAVE_LIMIT_MS = 6_000;
+/** npm and npx pass Ctrl-C on to a child that already got it: that second signal is not the person. */
+const SAME_PRESS_MS = 200;
+
+export interface Leaving {
+  /** Exits once no refresh is under way. Later calls change nothing: the first exit code stands. */
+  leave(code?: number): Promise<void>;
+  /** Ctrl-C. Pressed again while leaving, it exits at once. */
+  interrupt(): void;
+  readonly started: boolean;
+}
+
+/** The one way out of the process. `exit` is `process.exit`; without a code it keeps `process.exitCode`. */
+export function createLeaving(exit: (code?: number) => void, limitMs = LEAVE_LIMIT_MS): Leaving {
+  let interruptedAt = -Infinity;
+  const leave = async (code?: number) => {
+    if (leaving) return;
+    leaving = true;
+    await settleRefresh(limitMs);
+    exit(code);
+  };
+  return {
+    leave,
+    interrupt() {
+      const now = performance.now();
+      if (!leaving) {
+        interruptedAt = now;
+        void leave(130);
+      } else if (now - interruptedAt > SAME_PRESS_MS) exit(130);
+    },
+    get started() {
+      return leaving;
+    },
+  };
 }
 
 function notSignedIn(): DiasError {
@@ -87,37 +172,102 @@ export function createSession(
 
   const isFresh = (credentials: OAuthCredentials) => credentials.accessExpiresAt - EXPIRY_MARGIN_MS > rt.now();
 
-  /** Trades the refresh token for a new pair, unless another process has already done it. */
-  function refresh(asked: OAuthCredentials): Promise<string> {
-    return store.withLock(server, async () => {
-      const latest = await store.load(server);
-      remember(latest);
-      if (!latest) throw notSignedIn();
-      if (latest.kind === "pat") return latest.token;
-      if (latest.accessToken !== asked.accessToken && isFresh(latest)) return latest.accessToken;
-      let tokens: TokenSet;
-      try {
-        tokens = await refreshTokens(rt, urls, latest.refreshToken);
-      } catch (error) {
-        if (error instanceof DiasError && error.code === "not_signed_in") {
-          remember(null);
-          await store.clear(server);
-        }
-        throw error;
-      }
-      // Saved before use: the old refresh token is spent, so losing the new one would end the sign-in.
-      const next: OAuthCredentials = { ...latest, ...tokens };
-      await store.save(next);
-      remember(next);
-      return next.accessToken;
-    });
+  /** The bearer token of a sign-in another process stored. */
+  function adopt(credentials: StoredCredentials): string {
+    remember(credentials);
+    if (credentials.kind === "pat") return credentials.token;
+    if (credentials.accessExpiresAt > rt.now()) return credentials.accessToken;
+    throw new DiasError("unavailable", "Couldn't refresh your sign-in", { hint: "Try again shortly" });
   }
 
-  /** Under the lock, so a refresh running in another process can't write the previous sign-in back. */
+  const holds = (credentials: StoredCredentials, refreshToken: string) =>
+    credentials.kind === "oauth" && credentials.refreshToken === refreshToken;
+
+  /** Replaces the expiring pair, unless another process has already done it. Never sends without the lock. */
+  async function refresh(asked: OAuthCredentials): Promise<string> {
+    let locked = false;
+    let settled: (() => void) | undefined;
+    try {
+      return await store.withLock(server, async () => {
+        locked = true;
+        const latest = await store.load(server);
+        remember(latest);
+        if (!latest) throw notSignedIn();
+        if (latest.kind === "pat") return latest.token;
+        if (latest.accessToken !== asked.accessToken && isFresh(latest)) return latest.accessToken;
+        if (leaving) throw unavailable();
+        settled = refreshSent();
+        return await trade(latest);
+      });
+    } catch (error) {
+      if (locked) throw error;
+      const latest = await store.load(server);
+      if (latest && !holds(latest, asked.refreshToken)) return adopt(latest);
+      throw error;
+    } finally {
+      settled?.();
+    }
+  }
+
+  /**
+   * Trades `spent` for a new pair and saves it. The store is read again after the request: a holder
+   * slow enough to have lost the lock must not overwrite or clear a newer sign-in.
+   */
+  async function trade(spent: OAuthCredentials): Promise<string> {
+    let tokens: TokenSet;
+    try {
+      tokens = await refreshTokens(rt, urls, spent.refreshToken, deps.refresh);
+    } catch (error) {
+      if (!(error instanceof DiasError) || error.code !== "not_signed_in") throw error;
+      const latest = await store.load(server);
+      if (latest && !holds(latest, spent.refreshToken)) return adopt(latest);
+      remember(null);
+      if (latest) await store.clear(server);
+      throw error;
+    }
+    const latest = await store.load(server);
+    if (latest && !holds(latest, spent.refreshToken) && !holds(latest, tokens.refreshToken)) return adopt(latest);
+    // Saved before use: the old refresh token is spent, so losing the new one would end the sign-in.
+    const next: OAuthCredentials = { ...spent, ...tokens };
+    await store.save(next);
+    remember(next);
+    return next.accessToken;
+  }
+
+  /**
+   * For what the member asked for, signing in or out: under the lock, so a refresh in another
+   * process can't write the previous sign-in back, but done without it when it can't be taken.
+   */
+  async function lockedIfPossible<T>(fn: () => Promise<T>): Promise<T> {
+    let locked = false;
+    try {
+      return await store.withLock(server, () => {
+        locked = true;
+        return fn();
+      });
+    } catch (error) {
+      if (locked) throw error;
+      return fn();
+    }
+  }
+
   async function keep(credentials: StoredCredentials): Promise<Identity> {
-    await store.withLock(server, () => store.save(credentials));
+    await lockedIfPossible(() => store.save(credentials));
     remember(credentials);
     return credentials.user;
+  }
+
+  async function token({ forceRefresh = false }: { forceRefresh?: boolean } = {}): Promise<string> {
+    const fromEnv = envToken();
+    if (fromEnv) return fromEnv;
+    const credentials = await stored();
+    if (!credentials) throw notSignedIn();
+    if (credentials.kind === "pat") return credentials.token;
+    if (!forceRefresh && isFresh(credentials)) return credentials.accessToken;
+    refreshing ??= refresh(credentials).finally(() => {
+      refreshing = undefined;
+    });
+    return refreshing;
   }
 
   /** The code from the browser's redirect; null when this machine can't listen for it. */
@@ -173,18 +323,7 @@ export function createSession(
       return (await stored())?.user ?? null;
     },
 
-    async token({ forceRefresh = false } = {}) {
-      const fromEnv = envToken();
-      if (fromEnv) return fromEnv;
-      const credentials = await stored();
-      if (!credentials) throw notSignedIn();
-      if (credentials.kind === "pat") return credentials.token;
-      if (!forceRefresh && isFresh(credentials)) return credentials.accessToken;
-      refreshing ??= refresh(credentials).finally(() => {
-        refreshing = undefined;
-      });
-      return refreshing;
-    },
+    token: (options) => unlessLeaving(token(options)),
 
     async signIn(options) {
       const { verifier, challenge } = createPkce();
@@ -211,7 +350,7 @@ export function createSession(
 
     async signOut() {
       const envTokenRemains = Boolean(rt.env.DIAS_TOKEN?.trim());
-      return store.withLock(server, async () => {
+      return lockedIfPossible(async () => {
         const credentials = await store.load(server);
         let revoked: boolean | null = null;
         if (credentials) {
