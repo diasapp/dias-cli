@@ -1,0 +1,37 @@
+# Stages a release on npm when a version tag is pushed: `git tag v0.1.0`, `git push origin v0.1.0`.
+#
+# It signs in to npm with trusted publishing (OIDC), so the repo holds no npm token.
+# The package's settings on npmjs.com need a Trusted Publisher for this repo and this
+# file name (publish.yml). The staged version is not public until a maintainer
+# approves it on npmjs.com, under Staged Packages.
+name: Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write # npm trusted publishing
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+      - name: The tag is the version in package.json
+        run: test "v$(node -p "JSON.parse(fs.readFileSync('package.json', 'utf8')).version")" = "$GITHUB_REF_NAME"
+      - name: The README no longer says the release is missing from npm
+        run: "! grep -q 'not on npm yet' README.md"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      # Staging needs npm 11.15 or newer, which Node 26 ships.
+      - run: npm stage publish
