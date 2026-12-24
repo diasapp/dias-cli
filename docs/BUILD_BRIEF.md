@@ -33,7 +33,7 @@ them to a map. npm package `@bialowas/dias-cli`, command `dias`, version 0.1.0.
   if one is wrong or missing something, say so in your report and work around it.
 - Do not commit, do not run `npm install`, do not add dependencies.
 - Checks before you report: `npm run typecheck` and `node --test "test/<your area>/**/*.test.ts"`
-  from `/Users/studio/dev/dias-cli`. Other people's files may not compile yet while they are
+  from the repo root. Other people's files may not compile yet while they are
   being written; report typecheck errors in your own files only.
 - Tests: `node:test` + `node:assert/strict`, in `test/<area>/*.test.ts`. No network, no real
   keychain, no real home directory: use fakes and `fs.mkdtempSync(os.tmpdir() + …)`.
