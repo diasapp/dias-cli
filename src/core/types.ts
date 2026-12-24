@@ -212,6 +212,8 @@ export interface Output {
   progress(line: string): void;
   /** A warning on stderr, in every mode. */
   warn(line: string): void;
+  /** A line the person must see (a sign-in URL), on stderr, in every mode, never silenced. */
+  notice(line: string): void;
   /** `--debug` only; on stderr. Never pass a token. */
   debug(line: string): void;
 }

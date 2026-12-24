@@ -8,7 +8,9 @@ export type CliErrorCode =
   | "no_match"
   | "invalid_ref"
   | "usage"
-  | "network";
+  | "network"
+  /** A bug in the CLI itself. */
+  | "internal";
 
 export const EXIT = {
   ok: 0,
@@ -26,6 +28,7 @@ const EXIT_BY_CODE: Record<CliErrorCode, number> = {
   server_error: EXIT.failure,
   unavailable: EXIT.failure,
   network: EXIT.failure,
+  internal: EXIT.failure,
   not_allowed: EXIT.failure,
   not_found: EXIT.failure,
   limit_reached: EXIT.failure,
