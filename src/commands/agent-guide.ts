@@ -51,10 +51,10 @@ Pass \`--json\` on every command. Each one then prints a single JSON line on std
    \`\`\`sh
    dias resolve --file names.txt --map @maya/japan-trip --country JP --json
    \`\`\`
-   Or send them on stdin: \`dias resolve - --json < names.txt\`. Longer lists are split into requests of 25 for you. The hints \`--country JP\`, \`--type city,park\`, \`--within California\` and \`--near 35.01,135.77\` apply to every name. Give every hint you are sure of: a bare name often has several matches.
+   Or send them on stdin: \`dias resolve - --json < names.txt\`. Longer lists are split into requests of 25 for you. The hints \`--country JP\`, \`--type city,park\`, \`--within California\` and \`--near 35.01,135.77\` apply to every name. Give every hint the person's words support: a bare name often has several matches.
 4. **Read \`data.results[]\`**, one per name, in order. \`q\` is the name. \`status\` is:
    - \`matched\`: one place clearly fits. Use \`best.ref\`. \`best.on_map\` says whether the map has it. Check that \`best.subtitle\` and \`best.type\` agree with the notes.
-   - \`ambiguous\`: several fit, or one nearly does. **Never add it as it is,** and never take \`best\` because it comes first. The candidates are \`best\` and \`alternatives[]\`: show \`name\`, \`subtitle\` and \`type\`, and ask the person, or look the name up again with a hint from their notes. If nobody can answer, leave it out and say so.
+   - \`ambiguous\`: several fit, or one nearly does. **Never add it as it is,** and never take \`best\` because it comes first. The candidates are \`best\` and \`alternatives[]\`: show \`name\`, \`subtitle\` and \`type\`, and ask the person, or look the name up again with a hint their own words give for that place. A hint you worked out yourself, such as a state because the other stops are in it, is a guess: ask, and add the place only after the answer. If nobody can answer, leave it out and say so.
    - \`none\`: nothing fits. With \`timed_out: true\` the search did not finish: look that name up again.
 5. **Dry-run with the refs,** always when there are more than 10: \`dias add city/kyoto city/nara --map @maya/japan-trip --dry-run --json\`. In \`data.items[]\`, \`added\` then means "would be added".
 6. **Add:** the same command without \`--dry-run\`. Read the exit code and \`data.summary\` (\`added\`, \`already\`, \`failed\`, \`unresolved\`, \`unsent\`), then tell the person what was added and what was not.
