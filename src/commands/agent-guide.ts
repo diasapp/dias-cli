@@ -5,6 +5,12 @@ Dias (https://dias.travel) is a free map making tool for travelers and road trip
 
 **The one rule:** \`dias\` acts on the signed-in member's own maps, for real. Do what the person asked, on the map they meant, and nothing more.
 
+## What search is for
+
+- Look up only the places the person named or their notes mention.
+- Never search to list or copy the Dias catalog. The terms (https://dias.travel/terms) do not allow it.
+- Never add a place the person did not ask for.
+
 ## Check the setup
 
 \`\`\`sh
@@ -95,6 +101,7 @@ Each item's \`status\` is \`added\`, \`already_on_map\`, \`not_found\`, \`failed
   dias add --file rest.txt --map @maya/japan-trip --json
   \`\`\`
 - Never retry sooner, and never loop without waiting. For a list much longer than 25, tell the person first that it will take a while.
+- **\`error.limit_reason\` is \`enumeration-suspected\`:** Dias has limited searching after unusual activity. Stop searching and tell the person. Do not try to get around a limit.
 - A batch that fails another way part of the way through lists what was already done in \`error.partial.items[]\`. After \`network\` or \`server_error\`, look at the map (\`dias map show\`) before you repeat \`add spot\` or \`remove\`.
 
 ## Steps that need a yes

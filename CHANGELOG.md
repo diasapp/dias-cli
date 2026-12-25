@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The agent guide says what search is for: only the places the person asked about, never
+  listing or copying the Dias catalog. It tells an agent to stop when Dias limits searching.
+
 ## 0.2.3
 
 - The README has a new heading, "Dias CLI", and says who makes it.
