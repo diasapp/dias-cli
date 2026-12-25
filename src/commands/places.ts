@@ -9,10 +9,11 @@ import type {
   ApiResolveQuery,
 } from "../contract/client-api.ts";
 import { DiasError, EXIT, isDiasError } from "../core/errors.ts";
+import { waitText } from "../core/limits.ts";
 import type { CommandContext, CommandDef, CommandInput, CommandResult, SearchParams, Style } from "../core/types.ts";
 import { chunk, HINT_FLAGS, hintsFromFlags, readEntries } from "./input.ts";
 import { resolveMap } from "./refs.ts";
-import { joinDot, plural, retryText } from "./shared.ts";
+import { joinDot, plural } from "./shared.ts";
 
 export type Candidate = ApiCandidate | ApiExternalCandidate;
 
@@ -197,7 +198,7 @@ async function resolve(ctx: CommandContext, input: CommandInput): Promise<Comman
 
   const lines = resolveLines(ctx, results);
   if (unsent.length > 0) {
-    const when = retryAfter === undefined ? "later" : `in ${retryText(retryAfter)}`;
+    const when = retryAfter === undefined ? "later" : `in ${waitText(retryAfter)}`;
     lines.push(style.dim(`${unsent.length} not looked up, try again ${when}`));
   }
   if (attribution) lines.push(style.dim(style.clean(attribution)));

@@ -11,6 +11,7 @@ import type {
   ApiSearchData,
 } from "../../src/contract/client-api.ts";
 import { DiasError } from "../../src/core/errors.ts";
+import { rateLimited } from "../../src/core/limits.ts";
 import type { ApiClient, CommandDef, ConfigStore, Identity, Session } from "../../src/core/types.ts";
 import { createStyle, displayWidth, stripAnsi } from "../../src/output/style.ts";
 import { headerLines, HOME_COMMANDS } from "../../src/ui/home.ts";
@@ -772,13 +773,14 @@ test("a rate limit is reported and the next search still works", async (t) => {
   const { api } = server({
     search: async () => {
       searches += 1;
-      if (searches === 1) throw new DiasError("rate_limited", "Too many requests. Try again in 12 s.", { retryAfter: 12 });
+      if (searches === 1) throw rateLimited({ message: "Too many requests at once.", retryAfter: 12 });
       return { results: [KYOTO] };
     },
   });
   const home = open(t, { api });
   await home.submit("kyoto");
-  await home.result("Too many requests. Try again in 12 s.");
+  await home.result("Try again in 12 s.");
+  assert.ok(home.text().includes("Too many requests at once."));
   await home.submit("kyoto");
   await home.until("Enter to add");
   home.type(ENTER);

@@ -221,11 +221,15 @@ test("the three token requests: bodies, headers and results", async () => {
   }
 });
 
+const LIMITED = "Dias is limiting requests right now.";
+
 test("temporary failures are the same on every token request", async () => {
   const cases: [Reply, Parameters<typeof fails>[0], refresh?: Parameters<typeof fails>[0]][] = [
-    [{ status: 429, body: { error: "rate_limited" }, headers: { "retry-after": "12" } }, { code: "rate_limited", retryAfter: 12, message: "Too many requests. Try again in 12 s." }],
-    [{ status: 429, headers: { "retry-after": "200" } }, { code: "rate_limited", retryAfter: 200, message: "Too many requests. Try again in 4 min." }],
-    [{ status: 429 }, { code: "rate_limited", retryAfter: undefined }],
+    [{ status: 429, body: { error: "rate_limited" }, headers: { "retry-after": "12" } }, { code: "rate_limited", retryAfter: 12, message: LIMITED, hint: "Try again in 12 s." }],
+    [{ status: 429, headers: { "retry-after": "34200" } }, { code: "rate_limited", retryAfter: 34_200, message: LIMITED, hint: "Try again in 9 h 30 min." }],
+    [{ status: 429 }, { code: "rate_limited", retryAfter: undefined, message: LIMITED, hint: undefined }],
+    [{ status: 429, body: { error: "rate_limited", error_description: "Too many sign-ins\u001b[31m today." }, headers: { "retry-after": "200" } }, { code: "rate_limited", message: "Too many sign-ins today.", hint: "Try again in 4 min." }],
+    [{ status: 429, body: { error: "rate_limited", error_description: "bad dias_ac_SECRET dias_rt_SECRET" } }, { code: "rate_limited", message: LIMITED }],
     [{ status: 503, body: { error: "temporarily_unavailable" } }, { code: "unavailable", message: "Dias is not reachable right now" }],
     [{ status: 502, body: "<html>" }, { code: "unavailable" }],
     [{ status: 500, body: { error: "invalid_grant" } }, { code: "unavailable" }],

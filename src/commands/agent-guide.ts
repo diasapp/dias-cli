@@ -37,7 +37,7 @@ Pass \`--json\` on every command. Each one then prints a single JSON line on std
 
 \`\`\`json
 {"ok":true,"v":1,"command":"add","data":{},"message":"Kyoto added to Japan Trip"}
-{"ok":false,"v":1,"command":"add","error":{"code":"rate_limited","message":"Too many requests. Try again in 4 min.","retry_after":240,"limit_reason":"burst"}}
+{"ok":false,"v":1,"command":"add","error":{"code":"rate_limited","message":"Too many requests at once.","hint":"Try again in 4 min.","retry_after":240,"limit_reason":"burst"}}
 \`\`\`
 
 \`ok\` is \`true\` only when the exit code is 0. \`error\` has \`code\` and \`message\`, then \`hint\` and \`retry_after\` (seconds) when there are any, then details such as \`candidates\` or \`planned\`. Branch on the exit code and \`error.code\`, never on message text.
@@ -103,7 +103,7 @@ Each item's \`status\` is \`added\`, \`already_on_map\`, \`not_found\`, \`failed
 | Of those, spots and open-data places | 10 | 1 every 3 minutes |
 | Names looked up | 50 | 1 every 3 seconds |
 
-- **Nothing went through:** exit 6, \`rate_limited\`. Wait \`error.retry_after\` seconds, then run the command again.
+- **Nothing went through:** exit 6, \`rate_limited\`. \`error.message\` says why. Wait \`error.retry_after\` seconds, then run the command again.
 - **It stopped part of the way:** exit 7. For \`add\` and \`remove\`, the rest are the items with status \`unsent\`; for \`resolve\`, the names in \`data.unsent[]\`. Wait \`data.retry_after\` seconds, then send only those, with the same flags:
   \`\`\`sh
   jq -r '.data.items[] | select(.status == "unsent") | .ref // .input' answer.json > rest.txt

@@ -16,6 +16,7 @@ import type {
 } from "../contract/client-api.ts";
 import { clientHeaders, endpoints } from "../core/endpoints.ts";
 import { DiasError } from "../core/errors.ts";
+import { rateLimited } from "../core/limits.ts";
 import type { ApiClient, Identity, Output, Runtime, Session } from "../core/types.ts";
 import { upgradeHint } from "./channel.ts";
 
@@ -102,10 +103,6 @@ function fallbackMessage(code: ApiErrorCode): string {
   return "Dias refused this request";
 }
 
-function waitText(seconds: number): string {
-  return seconds < 60 ? `${Math.max(1, seconds)} s` : `${Math.ceil(seconds / 60)} min`;
-}
-
 function secondsToWait(headers: Headers, error: Record<string, unknown> | null): number | undefined {
   const header = headers.get("retry-after")?.trim();
   if (header && /^\d+$/.test(header)) return Number(header);
@@ -127,29 +124,25 @@ function errorFrom(reply: Reply): DiasError {
   const code = sent && Object.hasOwn(API_CODES, sent) ? (sent as ApiErrorCode) : codeForStatus(status);
   const retryAfter = secondsToWait(headers, error);
 
-  let message = asText(error?.message) ?? fallbackMessage(code);
+  const extra: Record<string, unknown> = {};
+  const limitReason = headers.get("dias-limit-reason");
+  if (limitReason) extra.limit_reason = limitReason;
+  if (error?.minimum != null) extra.minimum = error.minimum;
+  if (error?.planned != null) extra.planned = error.planned;
+  const details = Object.keys(extra).length > 0 ? extra : undefined;
+
+  const told = asText(error?.message);
   let hint = asText(error?.hint);
-  if (code === "rate_limited") {
-    message = `Too many requests. Try again ${retryAfter === undefined ? "later" : `in ${waitText(retryAfter)}`}.`;
-  } else if (code === "cli_outdated") {
+  if (code === "rate_limited") return rateLimited({ message: told, hint, retryAfter, status, details });
+
+  let message = told ?? fallbackMessage(code);
+  if (code === "cli_outdated") {
     message = "This version of dias is too old";
     hint = upgradeHint();
   } else if (code === "token_suspended") {
     hint = "Check Dias Settings, Connected apps";
   }
-
-  const details: Record<string, unknown> = {};
-  const limitReason = headers.get("dias-limit-reason");
-  if (limitReason) details.limit_reason = limitReason;
-  if (error?.minimum != null) details.minimum = error.minimum;
-  if (error?.planned != null) details.planned = error.planned;
-
-  return new DiasError(code, message, {
-    hint,
-    retryAfter,
-    status,
-    details: Object.keys(details).length > 0 ? details : undefined,
-  });
+  return new DiasError(code, message, { hint, retryAfter, status, details });
 }
 
 /** `/maps/{id}…`. Callers resolve slugs, refs and URLs first, so anything but a UUID here is a bug. */

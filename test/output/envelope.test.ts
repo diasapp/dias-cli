@@ -167,8 +167,8 @@ describe("printResult", () => {
 describe("printError", () => {
   it("writes one exact JSON line on stdout, details last", () => {
     const { rt, out } = setup();
-    const error = new DiasError("rate_limited", "Too many requests. Try again in 12 s.", {
-      hint: "Wait",
+    const error = new DiasError("rate_limited", "Too many requests at once.", {
+      hint: "Try again in 12 s.",
       retryAfter: 12,
       status: 429,
       details: { limit_reason: "burst", code: "fake", message: "fake" },
@@ -176,7 +176,7 @@ describe("printError", () => {
     assert.equal(printError(rt, out, "add", error), 6);
     assert.equal(
       rt.out.text(),
-      '{"ok":false,"v":1,"command":"add","error":{"code":"rate_limited","message":"Too many requests. Try again in 12 s.","hint":"Wait","retry_after":12,"limit_reason":"burst"}}\n',
+      '{"ok":false,"v":1,"command":"add","error":{"code":"rate_limited","message":"Too many requests at once.","hint":"Try again in 12 s.","retry_after":12,"limit_reason":"burst"}}\n',
     );
     assert.equal(rt.err.text(), "");
   });

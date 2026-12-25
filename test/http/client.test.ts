@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DiasError } from "../../src/core/errors.ts";
 import type { ApiClient, Session } from "../../src/core/types.ts";
+import { printError } from "../../src/output/envelope.ts";
 import { createOutput } from "../../src/output/mode.ts";
 import { createApiClient } from "../../src/runtime/http.ts";
 import type { ApiClientOptions } from "../../src/runtime/http.ts";
@@ -305,8 +306,7 @@ describe("error mapping", () => {
       status: 429,
       error: { code: "rate_limited", retry_after: 99 },
       headers: { "Retry-After": "12", "Dias-Limit-Reason": "burst" },
-      message: "Too many requests. Try again in 12 s.",
-      hint: "server hint",
+      hint: "Try again in 12 s.",
       retryAfter: 12,
       details: { limit_reason: "burst" },
     },
@@ -331,25 +331,80 @@ describe("error mapping", () => {
     });
   }
 
-  const waits: [string | undefined, unknown, string, number | undefined][] = [
-    ["59", undefined, "in 59 s", 59],
-    ["60", undefined, "in 1 min", 60],
-    ["181", undefined, "in 4 min", 181],
-    [undefined, 30, "in 30 s", 30],
-    ["Wed, 21 Oct 2026 07:28:00 GMT", 30, "in 30 s", 30],
-    [undefined, undefined, "later", undefined],
+  const waits: [string | undefined, unknown, string | undefined, number | undefined][] = [
+    ["89", undefined, "Try again in 89 s.", 89],
+    ["90", undefined, "Try again in 2 min.", 90],
+    ["34200", 5, "Try again in 9 h 30 min.", 34_200],
+    [undefined, 30, "Try again in 30 s.", 30],
+    ["Wed, 21 Oct 2026 07:28:00 GMT", 30, "Try again in 30 s.", 30],
+    [undefined, undefined, undefined, undefined],
   ];
-  for (const [header, inBody, text, seconds] of waits) {
-    it(`429 with Retry-After ${header} and retry_after ${inBody} says "${text}"`, async () => {
+  for (const [header, inBody, hint, seconds] of waits) {
+    it(`429 with Retry-After ${header} and retry_after ${inBody} hints "${hint}"`, async () => {
       const { api, sent } = setup([
         fail(429, { code: "rate_limited", message: "x", retry_after: inBody }, header ? { "Retry-After": header } : {}),
       ]);
       const error = await failure(api.me());
-      assert.equal(error.message, `Too many requests. Try again ${text}.`);
+      assert.equal(error.message, "x");
+      assert.equal(error.hint, hint);
       assert.equal(error.retryAfter, seconds);
       assert.equal(sent.length, 1);
     });
   }
+
+  const LIMITS: [reason: string, message: string, hint?: string][] = [
+    ["burst", "Too many requests at once."],
+    ["class-daily", "You've reached today's limit for this. It resets at midnight UTC."],
+    ["service-daily", "The Dias API has reached today's shared limit. It resets at midnight UTC."],
+    ["daily-units", "Your connected apps have reached today's limit. It resets at midnight UTC."],
+    [
+      "enumeration-suspected",
+      "We noticed unusual search activity and limited searching for now. The limit lifts when use returns to normal.",
+      "Searching is limited after unusual activity. It lifts when use returns to normal.",
+    ],
+  ];
+  const limited = (reason: string, error: Record<string, unknown>) =>
+    failure(
+      setup([
+        fail(429, { code: "rate_limited", retry_after: 34_200, ...error }, { "Retry-After": "34200", "Dias-Limit-Reason": reason }),
+      ]).api.search({ q: "kyoto", external: false }),
+    );
+  const printed = (error: DiasError, format: "text" | "json") => {
+    const rt = fakeRuntime();
+    assert.equal(printError(rt, createOutput(rt, { ...NO_GLOBALS, format }), "search", error), 6);
+    return { stdout: rt.out.text(), stderr: rt.err.text() };
+  };
+
+  for (const [reason, message, hint] of LIMITS) {
+    it(`429 ${reason} prints the server's sentence, then the wait`, async () => {
+      const error = await limited(reason, { message, hint });
+      assert.deepEqual(printed(error, "text"), { stdout: "", stderr: `${message}\nTry again in 9 h 30 min.\n` });
+      const json = printed(error, "json");
+      assert.equal(json.stderr, "");
+      const body = JSON.parse(json.stdout);
+      assert.deepEqual(body, {
+        ok: false,
+        v: 1,
+        command: "search",
+        error: { code: "rate_limited", message, hint: "Try again in 9 h 30 min.", retry_after: 34_200, limit_reason: reason },
+      });
+      assert.deepEqual(Object.keys(body.error), ["code", "message", "hint", "retry_after", "limit_reason"]);
+    });
+  }
+
+  it("429 without a message shows the server's hint, else a sentence of our own", async () => {
+    const hinted = await limited("enumeration-suspected", { hint: "Searching is limited." });
+    assert.equal(printed(hinted, "text").stderr, "Searching is limited.\nTry again in 9 h 30 min.\n");
+    const bare = await limited("burst", {});
+    assert.equal(printed(bare, "text").stderr, "Dias is limiting requests right now.\nTry again in 9 h 30 min.\n");
+  });
+
+  it("429 without a wait prints one line, and no hint in JSON", async () => {
+    const { api } = setup([fail(429, { code: "rate_limited", message: "Limited.", hint: "Limited, again." })]);
+    const error = await failure(api.me());
+    assert.equal(printed(error, "text").stderr, "Limited.\n");
+    assert.deepEqual(JSON.parse(printed(error, "json").stdout).error, { code: "rate_limited", message: "Limited." });
+  });
 
   const fallbacks: [number, string][] = [
     [403, "not_allowed"],
@@ -368,7 +423,7 @@ describe("error mapping", () => {
       assert.ok(html.message && !html.message.includes("<"));
       const unknown = await failure(setup([fail(status, { code: "constructor", message: "New thing" })]).api.me());
       assert.equal(unknown.code, code);
-      if (code !== "rate_limited") assert.equal(unknown.message, "New thing");
+      assert.equal(unknown.message, "New thing");
     });
   }
 

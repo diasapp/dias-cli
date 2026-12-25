@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { currentIdentity, forgetIdentity, joinDot, plural, retryText } from "../../src/commands/shared.ts";
+import { currentIdentity, forgetIdentity, joinDot, plural } from "../../src/commands/shared.ts";
 import { DiasError } from "../../src/core/errors.ts";
 import { fakeContext, ME } from "../helpers.ts";
 
 test("plural", () => {
   assert.deepEqual([0, 1, 12].map((n) => plural(n, "place")), ["0 places", "1 place", "12 places"]);
-});
-
-test("retryText", () => {
-  assert.deepEqual([12, 11.2, 59, 60, 61, 240].map(retryText), ["12 s", "12 s", "59 s", "1 min", "2 min", "4 min"]);
 });
 
 test("joinDot skips empty parts", () => {

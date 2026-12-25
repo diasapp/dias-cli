@@ -11,13 +11,14 @@ import type {
   ApiResolved,
 } from "../contract/client-api.ts";
 import { DiasError, EXIT, isDiasError } from "../core/errors.ts";
+import { waitText } from "../core/limits.ts";
 import type { CommandContext, CommandDef, CommandInput, CommandResult, FlagSpec, Style } from "../core/types.ts";
 import { checkSpot, chunk, HINT_FLAGS, hintsFromFlags, parseLatLng, readEntries, SPOT_CATEGORIES } from "./input.ts";
 import type { Entry } from "./input.ts";
 import { candidateRef, candidateRow, candidatesOf, matchMessage, resolveNames } from "./places.ts";
 import type { Candidate } from "./places.ts";
 import { parseRef, resolveMap } from "./refs.ts";
-import { joinDot, plural, retryText } from "./shared.ts";
+import { joinDot, plural } from "./shared.ts";
 
 // ---------------------------------------------------------------------------
 // Sending
@@ -202,7 +203,7 @@ function summarize(style: Style, c: Candidate): CandidateSummary {
   };
 }
 
-const retryWhen = (retryAfter: number | undefined) => (retryAfter === undefined ? "later" : `in ${retryText(retryAfter)}`);
+const retryWhen = (retryAfter: number | undefined) => (retryAfter === undefined ? "later" : `in ${waitText(retryAfter)}`);
 
 const isDone = (item: AddItem) => item.status === "added" || item.status === "already_on_map";
 

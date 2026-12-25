@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { CLIENT_ID, SCOPES } from "../core/endpoints.ts";
 import type { Endpoints } from "../core/endpoints.ts";
 import { DiasError } from "../core/errors.ts";
+import { rateLimited } from "../core/limits.ts";
 import type { Runtime } from "../core/types.ts";
 import { cleanText } from "../output/style.ts";
 import { isObject } from "./config.ts";
@@ -284,12 +285,6 @@ export function unavailable(status?: number): DiasError {
   return new DiasError("unavailable", "Dias is not reachable right now", { status });
 }
 
-export function rateLimited(retryAfter: number | undefined): DiasError {
-  let when = "later";
-  if (retryAfter !== undefined) when = retryAfter < 60 ? `in ${retryAfter} s` : `in ${Math.ceil(retryAfter / 60)} min`;
-  return new DiasError("rate_limited", `Too many requests. Try again ${when}.`, { status: 429, retryAfter });
-}
-
 /** `Retry-After` in seconds; undefined when it is absent or a date. */
 export function retryAfterSeconds(headers: Headers): number | undefined {
   const raw = headers.get("retry-after");
@@ -329,9 +324,11 @@ async function postForm(
   }
 }
 
-/** The failures that mean "try again later" on every token request; null for the rest. */
-function temporaryFailure({ status, retryAfter, body }: FormResponse): DiasError | null {
-  if (status === 429 || body.error === "rate_limited") return rateLimited(retryAfter);
+/** The failures that mean "try again later" on every token request; null for the rest. `secrets` is what was sent. */
+function temporaryFailure({ status, retryAfter, body }: FormResponse, secrets: string[]): DiasError | null {
+  if (status === 429 || body.error === "rate_limited") {
+    return rateLimited({ message: description(body, secrets) ?? undefined, retryAfter });
+  }
   if (status >= 500 || status < 400 || body.error === "invalid_client" || body.error === "temporarily_unavailable") {
     return unavailable(status);
   }
@@ -381,9 +378,10 @@ export async function exchangeCode(rt: RequestRuntime, endpoints: Endpoints, par
   });
   const tokens = readTokens(response, askedAt);
   if (tokens) return tokens;
-  const temporary = temporaryFailure(response);
+  const secrets = [params.code, params.verifier];
+  const temporary = temporaryFailure(response, secrets);
   if (temporary) throw temporary;
-  const told = description(response.body, [params.code, params.verifier]);
+  const told = description(response.body, secrets);
   const code = oauthErrorCode(response.body.error);
   const fallback = code === "invalid_grant" ? "The sign-in code is wrong, used or expired" : "Sign-in failed";
   throw new DiasError("not_signed_in", told ?? fallback, {
@@ -435,14 +433,14 @@ export async function refreshTokens(
     if (tokens) return tokens;
     // A 5xx counts as lost: the server rotates before it signs the new access token.
     const lost = !response || response.status >= 500 || response.status === 200;
-    if (!lost || !first || rt.now() - startedAt > REFRESH_RETRY_BY_MS) throw refreshFailure(response, endpoints);
+    if (!lost || !first || rt.now() - startedAt > REFRESH_RETRY_BY_MS) throw refreshFailure(response, endpoints, refreshToken);
     await sleep(REFRESH_PAUSE_MS);
   }
 }
 
-function refreshFailure(response: FormResponse | null, endpoints: Endpoints): DiasError {
+function refreshFailure(response: FormResponse | null, endpoints: Endpoints, refreshToken: string): DiasError {
   if (!response) return new DiasError("unavailable", unreachable(endpoints.server).message, { hint: "Try again shortly" });
-  const temporary = temporaryFailure(response);
+  const temporary = temporaryFailure(response, [refreshToken]);
   if (temporary) return temporary;
   if (response.body.error === "invalid_grant") {
     return new DiasError("not_signed_in", "Your sign-in has ended", { hint: LOGIN_HINT, status: response.status });
@@ -458,7 +456,7 @@ export async function revokeToken(rt: RequestRuntime, endpoints: Endpoints, toke
   const response = await postForm(rt, endpoints, endpoints.revoke, { token, client_id: CLIENT_ID }, REVOKE_TIMEOUT_MS);
   if (response.status === 200) return;
   throw (
-    temporaryFailure(response) ??
+    temporaryFailure(response, [token]) ??
     new DiasError("server_error", "Couldn't revoke the sign-in", {
       status: response.status,
       details: { oauth_error: oauthErrorCode(response.body.error) },

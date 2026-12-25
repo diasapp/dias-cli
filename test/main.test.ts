@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { accountCommands } from "../src/commands/account.ts";
 import { helpCommands } from "../src/commands/help.ts";
-import { DiasError } from "../src/core/errors.ts";
+import { rateLimited } from "../src/core/limits.ts";
 import type { CommandContext, CommandDef, CredentialStore, Runtime } from "../src/core/types.ts";
 import { main } from "../src/main.ts";
 import { fakeRuntime } from "./helpers.ts";
@@ -53,7 +53,7 @@ const COMMANDS: CommandDef[] = [
     summary: "Throws a DiasError",
     auth: false,
     run: async () => {
-      throw new DiasError("rate_limited", "Too many requests. Try again in 12 s.", { retryAfter: 12 });
+      throw rateLimited({ message: "Too many requests at once.", retryAfter: 12 });
     },
   },
 ];
@@ -133,7 +133,8 @@ test("a DiasError keeps its code, exit code and details", async () => {
   assert.equal(exit, 6);
   assert.deepEqual(envelope(stdout).error, {
     code: "rate_limited",
-    message: "Too many requests. Try again in 12 s.",
+    message: "Too many requests at once.",
+    hint: "Try again in 12 s.",
     retry_after: 12,
   });
 });
@@ -211,7 +212,7 @@ test("a newer release is announced on stderr, once a day", async () => {
 test("a command that fails still gets the notice, under its error", async () => {
   const { exit, stderr } = await release().run(["refuse"]);
   assert.equal(exit, 6);
-  assert.match(stderr, /^Too many requests.*\ndias 0\.2\.0 is out/);
+  assert.match(stderr, /^Too many requests at once\.\n.*Try again in 12 s\..*\ndias 0\.2\.0 is out/);
 });
 
 test("nobody but a person at a terminal is asked for", async () => {

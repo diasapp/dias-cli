@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.2.4
 
 - The agent guide has a new section, "Use Dias in good faith". An agent looks up only the
   places the person asked about. It never scrapes or copies the Dias catalog, and it stops
   when Dias limits searching.
+- When Dias limits a request, `dias` shows the server's reason on the first line and how long
+  to wait on the second. Before, every limit read "Too many requests".
+- With `--json`, `error.message` is now the server's reason and `error.hint` is the wait.
+  `error.code`, `error.retry_after`, `error.limit_reason` and the exit code are unchanged.
+- A long wait reads in hours: "Try again in 9 h 30 min."
 
 ## 0.2.3
 

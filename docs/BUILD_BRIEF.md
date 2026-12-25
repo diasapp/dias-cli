@@ -253,7 +253,7 @@ something loads.
 | no match | `No place matches "Joe's Diner"` + hint `Try: dias add spot "Joe's Diner" --at <lat,lng>` |
 | not signed in | `Not signed in` + hint `Run: dias login` |
 | no focus | `No map in focus` + hint `Run: dias map use <map>` |
-| rate limited | `Too many requests. Try again in 4 min.` (seconds under a minute: `in 12 s`) |
+| rate limited | the server's sentence + hint `Try again in 4 min.` (`45 s` under 90 seconds, `9 h 30 min` from 90 minutes) |
 | outdated | `This version of dias is too old` + hint `Run: npm i -g @bialowas/dias-cli` |
 | delete guard | `Deleting Japan Trip removes 12 places and 3 routes` + hint `Run: dias map delete @julian/japan-trip --confirm japan-trip` |
 

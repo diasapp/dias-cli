@@ -23,12 +23,6 @@ export function plural(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
-/** "12 s", "4 min". */
-export function retryText(seconds: number): string {
-  const whole = Math.ceil(seconds);
-  return whole < 60 ? `${whole} s` : `${Math.ceil(whole / 60)} min`;
-}
-
 export function joinDot(parts: string[]): string {
   return parts.filter((part) => part !== "").join(" · ");
 }

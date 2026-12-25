@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ApiErrorCode } from "../contract/client-api.ts";
 import { clientHeaders, endpoints as endpointsFor, serverOrigin } from "../core/endpoints.ts";
 import { DiasError } from "../core/errors.ts";
+import { rateLimited } from "../core/limits.ts";
 import type {
   CredentialStore,
   Identity,
@@ -23,7 +24,6 @@ import {
   isRemoteShell,
   openBrowser as openSystemBrowser,
   randomState,
-  rateLimited,
   refreshTokens,
   retryAfterSeconds,
   revokeToken,
@@ -414,7 +414,13 @@ function apiError(body: unknown, response: Response, token: string): DiasError {
     return cleaned && !cleaned.includes(token) ? cleaned : undefined;
   };
   if (code === "rate_limited") {
-    return rateLimited(retryAfterSeconds(response.headers) ?? (typeof error.retry_after === "number" ? error.retry_after : undefined));
+    const inBody = typeof error.retry_after === "number" ? error.retry_after : undefined;
+    return rateLimited({
+      message: text(error.message),
+      hint: text(error.hint),
+      retryAfter: retryAfterSeconds(response.headers) ?? inBody,
+      status,
+    });
   }
   if (code === "cli_outdated") {
     return new DiasError(code, "This version of dias is too old", {
