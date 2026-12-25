@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- The agent guide says what search is for: only the places the person asked about, never
-  listing or copying the Dias catalog. It tells an agent to stop when Dias limits searching.
+- The agent guide has a new section, "Use Dias in good faith". An agent looks up only the
+  places the person asked about. It never scrapes or copies the Dias catalog, and it stops
+  when Dias limits searching.
 
 ## 0.2.3
 
